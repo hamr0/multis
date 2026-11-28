@@ -119,6 +119,14 @@ multis start            # run as a background daemon
 >
 > Or persist it for all global installs once: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (the version bundled with Node 20) the plain install works as-is.
 
+> **No NVIDIA GPU?** (Linux x64) The semantic-recall engine pulls a ~270 MB GPU library you won't use. To skip it, prefix the install with `ONNXRUNTIME_NODE_INSTALL=skip`:
+>
+> ```bash
+> ONNXRUNTIME_NODE_INSTALL=skip npm install -g multis
+> ```
+>
+> Semantic recall runs on the CPU either way. It combines with the npm 12 `--allow-scripts=...` flag above. From source, the same prefix works on `npm install`.
+
 **Or from source** (for development):
 
 ```bash
