@@ -367,8 +367,8 @@ describe('PIN auth — governed-core ceremony (M9 slash door)', () => {
   // echo is in BOTH lists: allowlisted so Axis-A lets it run, denylisted so the
   // core classifies it destructive → ceremony. Running `echo` is harmless and
   // deterministic, so "the command ran" is observable without a real mutation.
-  const DESTRUCTIVE_GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: ['.*'], denied: [] } };
-  const BENIGN_GOV = { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: ['.*'], denied: [] } };
+  const DESTRUCTIVE_GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
+  const BENIGN_GOV = { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
 
   function build(gov, llm) {
     const env = createTestEnv({
@@ -521,7 +521,7 @@ describe('App-verb door — governed-core ceremony (M9 increment 2)', () => {
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer, pinManager, pending,
       fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: ['.*'], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
       memoryBaseDir: env.memoryBaseDir,
     });
     router.registerPlatform('telegram', platform);
@@ -662,7 +662,7 @@ describe('App-verb door — governed-core ceremony (M9 increment 2)', () => {
     const pending = new PendingRegistry();
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer: stubIndexer(), pinManager, pending, fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: ['.*'], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
       memoryBaseDir: env.memoryBaseDir,
     });
     // The owner drives /mode from Beeper note-to-self, so beeper IS the command
@@ -1153,7 +1153,7 @@ describe('Owner commands', () => {
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer: stubIndexer(),
       fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [dir], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [dir], denied: [] } },
     });
 
     try {

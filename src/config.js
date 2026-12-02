@@ -343,6 +343,8 @@ function loadConfig() {
   // a runaway loop / cost amplifier).
   if (!config.llm) config.llm = {};
   if (config.llm.max_tool_rounds == null) config.llm.max_tool_rounds = 5;
+  // OpenAI-compatible servers that predate `max_completion_tokens`: opt back into `max_tokens`.
+  if (config.llm.legacy_max_tokens == null) config.llm.legacy_max_tokens = false;
 
   // Document parser limits — bound untrusted attachment input (file size, PDF
   // page count, parse wall-clock) to prevent OOM / decompression bombs.

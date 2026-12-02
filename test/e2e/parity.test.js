@@ -40,7 +40,7 @@ const PIN = '1234';
 //  - rm ∈ denylist → floor permits it (bash.allow = allowlist ∪ denylist), so a
 //    catastrophic `rm` reaches the multis CORE wall rather than being stopped at the
 //    bareguard floor — proving the wall the same way agent-loop.test.js does.
-const GOV = { commands: { allowlist: ['echo'], denylist: ['echo', 'rm'] }, paths: { allowed: ['.*'], denied: [] } };
+const GOV = { commands: { allowlist: ['echo'], denylist: ['echo', 'rm'] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
 
 const DESTRUCTIVE = 'echo parity-marker';
 // Catastrophic-classified (`rm -rf ~/*` → bareguard classifyCommand super_destructive)

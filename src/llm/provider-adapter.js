@@ -7,7 +7,7 @@ const { Anthropic, OpenAI, Ollama } = require('bare-agent/providers');
 
 /**
  * Create a bareagent provider from multis LLM config.
- * @param {Object} config — { provider, apiKey, model, baseUrl }
+ * @param {Object} config — { provider, apiKey, model, baseUrl, legacy_max_tokens }
  * @returns {Object} — bareagent provider instance
  */
 function createProvider(config) {
@@ -20,7 +20,7 @@ function createProvider(config) {
 
     case 'openai':
       if (!config.apiKey) throw new Error('OpenAI API key is required');
-      return new OpenAI({ apiKey: config.apiKey, model: config.model, baseUrl: config.baseUrl });
+      return new OpenAI({ apiKey: config.apiKey, model: config.model, baseUrl: config.baseUrl, legacyMaxTokens: config.legacy_max_tokens === true });
 
     case 'ollama':
       return new Ollama({ model: config.model, url: config.baseUrl });

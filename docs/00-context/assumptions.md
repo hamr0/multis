@@ -11,7 +11,7 @@
 
 ## Technical Assumptions
 
-- User has Node.js 18+ installed
+- User has Node.js 22+ installed
 - User has a Telegram account and can create a bot via @BotFather
 - For LLM features: user has at least one API key (Anthropic/OpenAI) or local Ollama
 - For multi-platform: user either runs Beeper Desktop or has a VPS for Matrix

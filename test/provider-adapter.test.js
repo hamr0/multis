@@ -27,6 +27,12 @@ describe('createProvider', () => {
     assert.strictEqual(typeof provider.generate, 'function');
   });
 
+  it('OpenAI: legacy_max_tokens passes through as legacyMaxTokens (default off)', () => {
+    assert.strictEqual(createProvider({ provider: 'openai', apiKey: 'k' }).legacyMaxTokens, false);
+    assert.strictEqual(createProvider({ provider: 'openai', apiKey: 'k', legacy_max_tokens: false }).legacyMaxTokens, false);
+    assert.strictEqual(createProvider({ provider: 'openai', apiKey: 'k', legacy_max_tokens: true }).legacyMaxTokens, true);
+  });
+
   it('throws on unknown provider', () => {
     assert.throws(
       () => createProvider({ provider: 'grok', apiKey: 'k' }),

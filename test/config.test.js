@@ -73,6 +73,8 @@ describe('loadConfig — default merging', () => {
 
     // #8 — agent loop is bounded
     assert.strictEqual(config.llm.max_tool_rounds, 5);
+    // OpenAI-compat opt-out default
+    assert.strictEqual(config.llm.legacy_max_tokens, false);
     // #1 — rate limit defaults present
     assert.strictEqual(config.security.rate_limit.enabled, true);
     assert.strictEqual(config.security.rate_limit.burst_per_min, 10);

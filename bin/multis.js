@@ -760,6 +760,16 @@ async function runStart() {
     process.exit(1);
   }
 
+  // Fail before spawning: the daemon runs the same check, but detached its exit is invisible
+  // here ("started" + a PID file for a dead process). Same checkGovernance, same config.
+  try {
+    const { loadConfig } = require('../src/config');
+    await require('../src/governance/gate').checkGovernance(loadConfig());
+  } catch (err) {
+    console.error(`multis not started: ${err.message}`);
+    process.exit(1);
+  }
+
   const logPath = PATHS.daemonLog();
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
   const logFd = fs.openSync(logPath, 'a');
@@ -986,7 +996,7 @@ async function runDoctor() {
   // Node.js
   check('Node.js', () => {
     const major = parseInt(process.versions.node.split('.')[0], 10);
-    return { ok: major >= 20, detail: `v${process.versions.node}` };
+    return { ok: major >= 22, detail: `v${process.versions.node}` };
   });
 
   // Config

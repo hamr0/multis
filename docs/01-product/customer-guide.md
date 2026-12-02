@@ -103,7 +103,7 @@ If you want zero data leaving your machine, use Ollama as your LLM provider. You
 
 ## 3. Installation
 
-**Install globally** (recommended — no clone needed; requires Node ≥ 20):
+**Install globally** (recommended — no clone needed; requires Node ≥ 22):
 
 ```bash
 npm install -g multis
@@ -117,7 +117,7 @@ multis start            # run as a background daemon
 > npm install -g --allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs multis
 > ```
 >
-> Or persist it for all global installs once: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (the version bundled with Node 20) the plain install works as-is.
+> Or persist it for all global installs once: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (the version bundled with Node 22) the plain install works as-is.
 
 > **No NVIDIA GPU?** (Linux x64) The semantic-recall engine pulls a ~270 MB GPU library you won't use. To skip it, prefix the install with `ONNXRUNTIME_NODE_INSTALL=skip`:
 >
@@ -657,7 +657,7 @@ All tool calls (shell commands, file reads, etc.) flow through a **bareguard Gat
 - **Approvals go to you:** the PIN prompt and any halt notice route to the owner's channel, never to the chat that triggered them — no one can self-approve a privileged action (and on Beeper, whose message loop can't pause for an inline yes/no, a flagged action escalates to that PIN rather than blocking the loop)
 - **Audit:** Every gate decision is logged at `~/.multis/logs/gate.jsonl` (structured by phase: gate, record, approval, halt, denied-owner, denied-pin). App-level events (pairing, mode change, etc.) stay at `~/.multis/logs/audit.log`. **Blocked attempts leave a trace too, not just successful ones:** a host action that's denied — a non-owner reaching for a host verb, or a destructive command where the PIN was declined — is recorded in `audit.log` as a `govern` event with `status: denied-owner` / `denied-ceremony` (alongside `executed` and `blocked`), so you can see *who tried what and was stopped*, on both the slash (`/exec`) and natural-language paths
 
-Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths.
+Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths. Path entries must be absolute (or start with `~/`); command entries are literal command names, not regex or glob patterns. If the file is invalid JSON or has a bad entry, `multis start` refuses to start and prints the entry to fix.
 
 ### Business-mode rate limiting
 
@@ -765,11 +765,11 @@ A Raspberry Pi 4 (2GB+) or Pi 5 running Raspberry Pi OS with desktop is all you 
 4. Insert the SD card, connect the Pi, power it on
 5. Complete the first-boot setup (locale, password, updates)
 
-#### Step 2: Install Node.js 20
+#### Step 2: Install Node.js 22
 
 ```bash
 # Add NodeSource repository
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -
 
 # Install Node.js
 sudo apt-get install -y nodejs
@@ -873,8 +873,8 @@ A cheap VPS works perfectly for Telegram-only — and now for **Beeper too**: ru
 # SSH into your VPS
 ssh root@your-vps-ip
 
-# Install Node.js 20
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+# Install Node.js 22
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt-get install -y nodejs
 
 # Install multis

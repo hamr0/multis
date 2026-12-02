@@ -1,5 +1,6 @@
 const { loadConfig, ensureMultisDir, PATHS } = require('./config');
 const { logAudit } = require('./governance/audit');
+const { checkGovernance } = require('./governance/gate');
 const { createMessageRouter } = require('./bot/handlers');
 const { TelegramPlatform } = require('./platforms/telegram');
 const { BeeperPlatform } = require('./platforms/beeper');
@@ -13,6 +14,16 @@ const path = require('path');
 async function main() {
   ensureMultisDir();
   const config = loadConfig();
+
+  // Fail closed and readable on a bad governance.json (e.g. a relative or regex path entry):
+  // refuse to start, naming the entry, instead of an "invalid bareguard config" error in chat.
+  try {
+    await checkGovernance(config);
+  } catch (err) {
+    console.error(err.message);
+    logAudit({ action: 'governance_invalid', error: err.message });
+    process.exit(1);
+  }
 
   console.log(`multis v${require('../package.json').version}`);
   console.log(`Pairing code: ${config.pairing_code}`);

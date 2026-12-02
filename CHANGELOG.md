@@ -2,6 +2,30 @@
 
 All notable changes to multis. Pre-stable (0.x) — versions track feature milestones, not releases.
 
+## [0.23.0] — 2026-12-02
+
+### Changed
+
+- **Breaking: Node >= 22 is now required** (`engines.node` was `>=20.0.0`). `multis doctor` checks the Node version and fails below 22. Docs updated to say Node 22+.
+- **Bumped `bareguard` `^0.12.0` → `^0.41.0` and `bare-agent` `^0.29.0` → `^0.63.0`.** The bare-agent GUESSTIMATE pricing warning is now logged once per process. multis sets no cost cap by default (`security.max_cost_per_run` is unset), so no pricing option was added; a briefly added `llm.rates` knob was removed again.
+- **bareguard 0.40+ closed defaults are now stated explicitly.** `tools.allowlist` is derived from the capability registry, `bash.allow` is always set, and `net.allowDomains` is `['*']` with `denyPrivateIps` on. Behaviour for existing setups is unchanged; nothing is left implicitly open or closed.
+- **`llm.legacy_max_tokens` is now passed through to the OpenAI provider.**
+- **`package.json` `allowScripts` no longer lists `sharp`** (sharp 0.35.x has no install script). npm 12 global installs need `--allow-scripts=better-sqlite3,onnxruntime-node,protobufjs`.
+
+### Fixed
+
+- **A bad `governance.json` now fails closed with a clear error.** Previously only a missing file fell back to empty rules. Now only a missing file (ENOENT) does; unparseable JSON throws an error naming the file instead of silently loading no rules.
+- **`multis start` checks governance before spawning the daemon**, so a bad file is reported in the terminal rather than the daemon dying in the background.
+
+### Security
+
+- **`governance.json` entries are validated.** Regex or glob-style command entries (containing `.*`, `.+`, `^`, `$`, `?`, `{`, `}`, `)` and similar) are rejected, because bareguard matches commands as a literal prefix and such entries never match what the owner intended. Relative path entries are rejected too; use absolute paths.
+- **`npm audit --omit=dev` now reports 0 vulnerabilities** (the previously accepted `sprintf-js` moderate is gone).
+
+### Upgrade note
+
+- An existing `~/.multis/auth/governance.json` containing regex/glob-style command entries, relative paths, or invalid JSON now stops `multis start` (and the daemon) with a readable message naming the bad entry. Edit or remove those entries, then start again.
+
 ## [0.22.7] — 2026-10-11
 
 ### Changed

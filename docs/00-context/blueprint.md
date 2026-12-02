@@ -234,7 +234,7 @@ Providers are handled by `bare-agent` library. Configuration in `~/.multis/confi
 
 ### bare-agent + bareguard integration
 
-The agent loop is provided by `bare-agent ^0.10.1`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.4.1` via `wireGate(gate, { actionTranslator })`.
+The agent loop is provided by `bare-agent ^0.63.0`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.41.0` via `wireGate(gate, { actionTranslator })`.
 
 | Component | Package | What it does |
 |-----------|---------|--------------|
@@ -460,7 +460,7 @@ Chunks outside role **never reach the LLM context**. This is the hard boundary.
 
 ## 7. Governance + Security
 
-### Governance — bareguard Gate (bareguard 0.4.2 + bare-agent 0.10.2)
+### Governance — bareguard Gate (bareguard 0.41 + bare-agent 0.63; originally built on 0.4.2 / 0.10.2)
 
 As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `Loop` via `wireGate(gate)`. One `humanChannel` callback handles every ask/halt event; one structured JSONL audit at `~/.multis/logs/gate.jsonl` records every gate decision; `budget.maxCostUsd` covers both LLM and tool spend via `Loop({onLlmResult, onToolResult})`. multis is bareguard's first production adopter — v0.14.0 closed the last seam (no more `*2` arithmetic, no more `bash.cmd` / `fs.path` field hoisting).
 
@@ -468,10 +468,12 @@ As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `
 
 | governance.json | → Gate config |
 |---|---|
-| `commands.allowlist` | `bash.allow` (argv[0]-style prefix match) |
-| `commands.denylist` | `bash.denyPatterns` (regex per entry) |
-| `paths.allowed` | `fs.readScope` + `fs.writeScope` |
+| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup |
+| `paths.allowed` | `fs.readScope` + `fs.writeScope` (entries must be absolute or `~/x`; a regex like `.*` or a relative path makes startup fail with the entry named; `[]` = deny) |
 | `paths.denied` | `fs.deny` |
+| (derived) | `tools.allowlist`: the gate identity of every host tool in the capability registry (`bash`, `read`, `open_url`, `search_docs`, …). Not `["*"]`; an unregistered tool type is denied. bareguard 0.40+ asks on an unset allowlist, so it must be set |
+| (built-in) | `net.allowDomains: ["*"]` (only `open_url` carries a URL); `denyPrivateIps` stays at its default (on), so loopback / link-local / private hosts are denied |
+| `llm.legacy_max_tokens` | OpenAI provider `legacyMaxTokens` (default false; set true for older OpenAI-compatible servers that reject `max_completion_tokens`) |
 | `security.max_cost_per_run` | `budget.maxCostUsd` (covers LLM + tool spend) |
 | `llm.max_tool_rounds` | `limits.maxToolRounds` (1:1 — bareguard 0.4.2 ticks only on tool records, not LLM records) |
 | (built-in) | `secrets.envVars`: ANTHROPIC/OPENAI/GEMINI/TELEGRAM tokens |
