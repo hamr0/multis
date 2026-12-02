@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Gate factory — wires bareguard 0.4.2 into multis via bare-agent 0.10.2's
+ * Gate factory — wires bareguard 0.41 into multis via bare-agent 0.62's
  * `wireGate(gate, { actionTranslator })`.
  *
  * Single Gate per process (router-scoped via the carrier in handlers.js).
@@ -11,7 +11,7 @@
  * bareguard is ESM ("type":"module"); multis is CommonJS. We lazily
  * `await import('bareguard')` on first use and cache the module.
  *
- * As of bareguard 0.4.2 / bare-agent 0.10.2 the seam is closed:
+ * As of bareguard 0.41 / bare-agent 0.62 the seam is closed:
  *   - `bashCheck` and `fsCheck` accept `args.command` / `args.path` directly,
  *     so the translator only maps tool NAMES to bareguard types — no field
  *     hoisting (no `cmd:` / `path:` extraction).
@@ -288,7 +288,7 @@ function buildGateConfig({ governance, security, audit, budget, llm }) {
     if (budget.failClosedOnUnpriced) cfg.budget.failClosedOnUnpriced = true;
   }
 
-  // bareguard 0.4.2 added limits.maxToolRounds — ticks only on non-"llm"
+  // bareguard has limits.maxToolRounds (since 0.4.2) — ticks only on non-"llm"
   // records, so it counts actual tool calls 1-for-1. No more *2 arithmetic.
   const rounds = llm?.max_tool_rounds || security?.max_tool_rounds;
   if (rounds) {
