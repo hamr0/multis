@@ -73,8 +73,7 @@ describe('loadConfig — default merging', () => {
 
     // #8 — agent loop is bounded
     assert.strictEqual(config.llm.max_tool_rounds, 5);
-    // bare-agent Loop pricing (haiku-4-5 per-1K USD) + OpenAI-compat opt-out default
-    assert.deepStrictEqual(config.llm.rates, { in: 0.001, out: 0.005 });
+    // OpenAI-compat opt-out default
     assert.strictEqual(config.llm.legacy_max_tokens, false);
     // #1 — rate limit defaults present
     assert.strictEqual(config.security.rate_limit.enabled, true);

@@ -343,9 +343,6 @@ function loadConfig() {
   // a runaway loop / cost amplifier).
   if (!config.llm) config.llm = {};
   if (config.llm.max_tool_rounds == null) config.llm.max_tool_rounds = 5;
-  // Per-1K USD token rates handed to bare-agent's Loop (authoritative pricing, no GUESSTIMATE
-  // warning). Default = claude-haiku-4-5 ($1 in / $5 out per MTok); override for another model.
-  if (config.llm.rates == null) config.llm.rates = { in: 0.001, out: 0.005 };
   // OpenAI-compatible servers that predate `max_completion_tokens`: opt back into `max_tokens`.
   if (config.llm.legacy_max_tokens == null) config.llm.legacy_max_tokens = false;
 

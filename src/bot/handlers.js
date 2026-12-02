@@ -1335,9 +1335,6 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     provider: wrappedProvider,
     system,
     retry,
-    // Per-1K USD rates (config.llm.rates, haiku-sized default). Without them bare-agent
-    // prices off a built-in guess and prints a GUESSTIMATE warning once per Loop (= per turn).
-    rates: config?.llm?.rates,
     policy,
     assemble,
     onLlmResult,

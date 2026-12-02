@@ -71,24 +71,6 @@ describe('Agent loop with tool calling', () => {
     assert.match(platform.lastTo('chat1').text, /3pm/);
   });
 
-  it('passes config.llm.rates to the Loop: no GUESSTIMATE pricing warning (and it IS emitted without rates)', async () => {
-    const run = async (llm) => {
-      const env = createTestEnv({ allowed_users: ['user1'], owner_id: 'user1', llm });
-      const platform = mockPlatform();
-      const router = createMessageRouter(env.config, {
-        provider: mockToolProvider([{ text: 'ok', toolCalls: [] }]), indexer: stubIndexer(),
-        tools: buildToolRegistry({}, 'linux'), toolsConfig: {}, runtimePlatform: 'linux'
-      });
-      const warns = [];
-      const orig = console.warn;
-      console.warn = (...a) => warns.push(a.join(' '));
-      try { await router(msg('/ask hi'), platform); } finally { console.warn = orig; }
-      return warns.filter((w) => /GUESSTIMATE/.test(w));
-    };
-    assert.strictEqual((await run({ provider: 'mock', apiKey: 'test', rates: { in: 0.001, out: 0.005 } })).length, 0);
-    assert.strictEqual((await run({ provider: 'mock', apiKey: 'test' })).length, 1, 'negative control: no rates -> warning');
-  });
-
   it('LLM calls a tool, gets result, then responds with text', async () => {
     const env = createTestEnv({ allowed_users: ['user1'], owner_id: 'user1' });
     const platform = mockPlatform();

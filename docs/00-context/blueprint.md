@@ -473,7 +473,7 @@ As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `
 | `paths.denied` | `fs.deny` |
 | (derived) | `tools.allowlist`: the gate identity of every host tool in the capability registry (`bash`, `read`, `open_url`, `search_docs`, …). Not `["*"]`; an unregistered tool type is denied. bareguard 0.40+ asks on an unset allowlist, so it must be set |
 | (built-in) | `net.allowDomains: ["*"]` (only `open_url` carries a URL); `denyPrivateIps` stays at its default (on), so loopback / link-local / private hosts are denied |
-| `llm.rates` | `new Loop({ rates })` per-1K USD token rates (default claude-haiku-4-5), so bare-agent prices authoritatively and prints no GUESSTIMATE warning |
+| `llm.legacy_max_tokens` | OpenAI provider `legacyMaxTokens` (default false; set true for older OpenAI-compatible servers that reject `max_completion_tokens`) |
 | `security.max_cost_per_run` | `budget.maxCostUsd` (covers LLM + tool spend) |
 | `llm.max_tool_rounds` | `limits.maxToolRounds` (1:1 — bareguard 0.4.2 ticks only on tool records, not LLM records) |
 | (built-in) | `secrets.envVars`: ANTHROPIC/OPENAI/GEMINI/TELEGRAM tokens |
