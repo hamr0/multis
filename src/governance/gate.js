@@ -210,7 +210,7 @@ function validateGovernance(governance) {
       // bareguard matches a command entry as a LITERAL prefix on a word boundary (no regex/glob).
       // These characters are regex/glob syntax or shell metacharacters (which bareguard denies
       // outright), so an entry containing one can never match a real command.
-      const meta = e.match(/[*^$\[(|\\]/);
+      const meta = e.match(/[*^$\[(|\\?{})]|\.[+*]/);
       if (meta) {
         throw bad(where, e, `contains ${JSON.stringify(meta[0])}; bareguard matches a literal command prefix, not a regex or glob, so this entry would never match (write the command name, e.g. "ls")`);
       }

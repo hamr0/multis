@@ -625,7 +625,8 @@ describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no 
   });
 
   it('(d) regex/glob-style command entries are rejected: bareguard matches a literal prefix; legit entries pass', () => {
-    for (const bad of ['.*', 'ls.*', '^ls', 'ls$', '[a-z]s', '(ls)', 'ls|cat', 'ls\\d']) {
+    for (const bad of ['.*', 'ls.*', '^ls', 'ls$', '[a-z]s', '(ls)', 'ls|cat', 'ls\\d',
+      '.+', 'ls.+', 'ls?', '{ls,cat}', 'ls)']) {
       for (const key of ['allowlist', 'denylist']) {
         assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [bad] } } }),
           (err) => err instanceof GovernanceConfigError && err.message.includes(`commands.${key}[0]`)
