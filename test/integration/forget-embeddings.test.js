@@ -59,7 +59,7 @@ describe('/forget with embeddings on (real litectx, real handler)', () => {
     pinManager.sessions = {};
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer: context, pinManager, pending: new PendingRegistry(), fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
       memoryBaseDir: env.memoryBaseDir,
     });
     router.registerPlatform('telegram', platform);

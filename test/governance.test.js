@@ -624,6 +624,43 @@ describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no 
     assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [''] } } }), /commands\.denylist\[0\]/);
   });
 
+  it('(d) regex/glob-style command entries are rejected: bareguard matches a literal prefix; legit entries pass', () => {
+    for (const bad of ['.*', 'ls.*', '^ls', 'ls$', '[a-z]s', '(ls)', 'ls|cat', 'ls\\d']) {
+      for (const key of ['allowlist', 'denylist']) {
+        assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [bad] } } }),
+          (err) => err instanceof GovernanceConfigError && err.message.includes(`commands.${key}[0]`)
+            && /literal command prefix/.test(err.message), `${key} ${JSON.stringify(bad)}`);
+      }
+    }
+    for (const ok of ['git status', 'ls -la', 'npm run', 'node', './script.sh', '/usr/bin/env', 'g++', 'python3.12']) {
+      assert.doesNotThrow(() => buildGateConfig({ governance: { commands: { allowlist: [ok], denylist: [] } } }), ok);
+    }
+  });
+
+  it('(d) loadGovernance: missing file falls back to empty; a file that exists but is not valid JSON throws naming the file', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-gov-'));
+    fs.mkdirSync(path.join(home, 'auth'), { recursive: true });
+    setMultisDir(home);
+    try {
+      const { loadGovernance } = require('../src/governance/gate');
+      assert.deepStrictEqual(loadGovernance().commands.allowlist, []);
+      await checkGovernance({}); // missing file: fallback, startup passes
+      const gp = path.join(home, 'auth', 'governance.json');
+      fs.writeFileSync(gp, '{ "commands": { "allowlist": ["ls"], }');
+      assert.throws(() => loadGovernance(),
+        (err) => err instanceof GovernanceConfigError && err.message.includes(gp) && /not valid JSON/.test(err.message));
+      await assert.rejects(checkGovernance({}), (err) => err instanceof GovernanceConfigError && err.message.includes(gp));
+      await assert.rejects(createGate({ fileless: true }), (err) => err instanceof GovernanceConfigError && err.message.includes(gp));
+      // exists but unreadable (a directory -> EISDIR): not ENOENT, so no silent fallback either
+      fs.rmSync(gp); fs.mkdirSync(gp);
+      assert.throws(() => loadGovernance(),
+        (err) => err instanceof GovernanceConfigError && err.message.includes(gp) && /cannot read/.test(err.message));
+    } finally {
+      setMultisDir(null);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('(d) checkGovernance (startup) rejects the on-disk governance.json with the entry named; accepts a good one', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-gov-'));
     fs.mkdirSync(path.join(home, 'auth'), { recursive: true });

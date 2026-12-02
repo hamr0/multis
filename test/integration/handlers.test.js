@@ -521,7 +521,7 @@ describe('App-verb door — governed-core ceremony (M9 increment 2)', () => {
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer, pinManager, pending,
       fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
       memoryBaseDir: env.memoryBaseDir,
     });
     router.registerPlatform('telegram', platform);
@@ -662,7 +662,7 @@ describe('App-verb door — governed-core ceremony (M9 increment 2)', () => {
     const pending = new PendingRegistry();
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer: stubIndexer(), pinManager, pending, fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } },
       memoryBaseDir: env.memoryBaseDir,
     });
     // The owner drives /mode from Beeper note-to-self, so beeper IS the command
@@ -1153,7 +1153,7 @@ describe('Owner commands', () => {
     const router = createMessageRouter(env.config, {
       llm: mockLLM(), indexer: stubIndexer(),
       fileless: true,
-      governanceFile: { commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [dir], denied: [] } },
+      governanceFile: { commands: { allowlist: [], denylist: [] }, paths: { allowed: [dir], denied: [] } },
     });
 
     try {

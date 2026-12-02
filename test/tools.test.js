@@ -339,7 +339,7 @@ describe('adaptTools', () => {
     }
     setMultisDir(multisDir);
     fs.writeFileSync(path.join(multisDir, 'auth', 'governance.json'), JSON.stringify({
-      commands: { allowlist: ['.*'], denylist: [], requireConfirmation: [] },
+      commands: { allowlist: [], denylist: [], requireConfirmation: [] },
       paths: { allowed: [require('os').tmpdir()], denied: [] }
     }));
   });

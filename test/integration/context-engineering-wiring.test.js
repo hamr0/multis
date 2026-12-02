@@ -67,7 +67,7 @@ function envWith(contextBudget) {
   };
   fs.writeFileSync(path.join(tmp, '.multis', 'config.json'), JSON.stringify(config));
   fs.writeFileSync(path.join(tmp, '.multis', 'auth', 'governance.json'),
-    JSON.stringify({ commands: { allowlist: ['.*'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } }));
+    JSON.stringify({ commands: { allowlist: [], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } }));
   return config;
 }
 

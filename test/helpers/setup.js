@@ -35,7 +35,7 @@ function createTestEnv(overrides = {}) {
 
   fs.writeFileSync(path.join(multisDir, 'config.json'), JSON.stringify(config));
   fs.writeFileSync(path.join(multisDir, 'auth', 'governance.json'), JSON.stringify({
-    commands: { allowlist: ['.*'], denylist: [], requireConfirmation: [] },
+    commands: { allowlist: [], denylist: [], requireConfirmation: [] },
     paths: { allowed: [require('os').tmpdir()], denied: [] }
   }));
 

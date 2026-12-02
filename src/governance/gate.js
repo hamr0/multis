@@ -207,6 +207,13 @@ function validateGovernance(governance) {
       const where = `commands.${key}[${i}]`;
       if (typeof e !== 'string' || e.trim() === '') throw bad(where, e, 'must be a non-blank command name');
       if (e.trim() === '*') throw bad(where, e, 'is not allowed ("*" would open every command)');
+      // bareguard matches a command entry as a LITERAL prefix on a word boundary (no regex/glob).
+      // These characters are regex/glob syntax or shell metacharacters (which bareguard denies
+      // outright), so an entry containing one can never match a real command.
+      const meta = e.match(/[*^$\[(|\\]/);
+      if (meta) {
+        throw bad(where, e, `contains ${JSON.stringify(meta[0])}; bareguard matches a literal command prefix, not a regex or glob, so this entry would never match (write the command name, e.g. "ls")`);
+      }
     });
   }
 }
@@ -375,13 +382,24 @@ function translateAction(toolName, args, ctx, defaultTranslator = (n, a, c) => (
 }
 
 /**
- * Load governance.json from disk; defaults if missing.
+ * Load governance.json from disk; empty defaults ONLY if the file is missing (ENOENT).
+ * An unreadable or unparseable file throws GovernanceConfigError (fail closed, readable).
  */
 function loadGovernance() {
+  const file = PATHS.governance();
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(PATHS.governance(), 'utf8'));
-  } catch {
-    return { commands: { allowlist: [], denylist: [] }, paths: { allowed: [], denied: [] } };
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    // Only a missing file falls back to the empty (deny-everything) governance.
+    if (err.code === 'ENOENT') return { commands: { allowlist: [], denylist: [] }, paths: { allowed: [], denied: [] } };
+    throw new GovernanceConfigError(`governance.json: cannot read ${file}: ${err.message}`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    // A file that exists but does not parse must not silently become "deny everything".
+    throw new GovernanceConfigError(`governance.json: ${file} is not valid JSON: ${err.message}`);
   }
 }
 
