@@ -103,7 +103,7 @@ If you want zero data leaving your machine, use Ollama as your LLM provider. You
 
 ## 3. Installation
 
-**Install globally** (recommended — no clone needed; requires Node ≥ 20):
+**Install globally** (recommended — no clone needed; requires Node ≥ 22):
 
 ```bash
 npm install -g multis
@@ -117,7 +117,7 @@ multis start            # run as a background daemon
 > npm install -g --allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs multis
 > ```
 >
-> Or persist it for all global installs once: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (the version bundled with Node 20) the plain install works as-is.
+> Or persist it for all global installs once: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (the version bundled with Node 22) the plain install works as-is.
 
 > **No NVIDIA GPU?** (Linux x64) The semantic-recall engine pulls a ~270 MB GPU library you won't use. To skip it, prefix the install with `ONNXRUNTIME_NODE_INSTALL=skip`:
 >
@@ -765,11 +765,11 @@ A Raspberry Pi 4 (2GB+) or Pi 5 running Raspberry Pi OS with desktop is all you 
 4. Insert the SD card, connect the Pi, power it on
 5. Complete the first-boot setup (locale, password, updates)
 
-#### Step 2: Install Node.js 20
+#### Step 2: Install Node.js 22
 
 ```bash
 # Add NodeSource repository
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -
 
 # Install Node.js
 sudo apt-get install -y nodejs
@@ -873,8 +873,8 @@ A cheap VPS works perfectly for Telegram-only — and now for **Beeper too**: ru
 # SSH into your VPS
 ssh root@your-vps-ip
 
-# Install Node.js 20
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+# Install Node.js 22
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt-get install -y nodejs
 
 # Install multis

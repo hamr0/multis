@@ -40,12 +40,12 @@
     "url": "https://github.com/hamr0/multis/issues"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
-    "bare-agent": "^0.29.0",
-    "bareguard": "^0.12.0",
+    "bare-agent": "^0.62.0",
+    "bareguard": "^0.41.0",
     "better-sqlite3": "^11.7.0",
     "litectx": "^0.36.0",
     "mammoth": "^1.8.0",

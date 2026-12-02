@@ -68,7 +68,7 @@ Document indexing from chats (drop a PDF in a Beeper conversation → your KB) r
 
 ## Quick start
 
-**Install globally** (recommended — no clone needed; requires Node ≥ 20):
+**Install globally** (recommended — no clone needed; requires Node ≥ 22):
 
 ```bash
 npm install -g multis
@@ -82,7 +82,7 @@ multis start            # run as a background daemon
 > npm install -g --allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs multis
 > ```
 >
-> Or allow them once for all your global installs: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (bundled with Node 20) the plain install above just works.
+> Or allow them once for all your global installs: `npm config set allow-scripts=better-sqlite3,onnxruntime-node,sharp,protobufjs,@matrix-org/matrix-sdk-crypto-nodejs --location=user`. On npm ≤ 11 (bundled with Node 22) the plain install above just works.
 
 > **No NVIDIA GPU?** (Linux x64) The semantic-recall engine pulls a ~270 MB GPU library you won't use. To skip it, prefix the install with `ONNXRUNTIME_NODE_INSTALL=skip`:
 >
