@@ -234,7 +234,7 @@ Providers are handled by `bare-agent` library. Configuration in `~/.multis/confi
 
 ### bare-agent + bareguard integration
 
-The agent loop is provided by `bare-agent ^0.10.1`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.4.1` via `wireGate(gate, { actionTranslator })`.
+The agent loop is provided by `bare-agent ^0.63.0`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.41.0` via `wireGate(gate, { actionTranslator })`.
 
 | Component | Package | What it does |
 |-----------|---------|--------------|

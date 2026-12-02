@@ -657,7 +657,7 @@ All tool calls (shell commands, file reads, etc.) flow through a **bareguard Gat
 - **Approvals go to you:** the PIN prompt and any halt notice route to the owner's channel, never to the chat that triggered them — no one can self-approve a privileged action (and on Beeper, whose message loop can't pause for an inline yes/no, a flagged action escalates to that PIN rather than blocking the loop)
 - **Audit:** Every gate decision is logged at `~/.multis/logs/gate.jsonl` (structured by phase: gate, record, approval, halt, denied-owner, denied-pin). App-level events (pairing, mode change, etc.) stay at `~/.multis/logs/audit.log`. **Blocked attempts leave a trace too, not just successful ones:** a host action that's denied — a non-owner reaching for a host verb, or a destructive command where the PIN was declined — is recorded in `audit.log` as a `govern` event with `status: denied-owner` / `denied-ceremony` (alongside `executed` and `blocked`), so you can see *who tried what and was stopped*, on both the slash (`/exec`) and natural-language paths
 
-Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths.
+Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths. Path entries must be absolute (or start with `~/`); command entries are literal command names, not regex or glob patterns. If the file is invalid JSON or has a bad entry, `multis start` refuses to start and prints the entry to fix.
 
 ### Business-mode rate limiting
 
