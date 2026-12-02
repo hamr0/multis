@@ -6,7 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
 
-const { createGate, buildGateConfig, translateAction, ownerCheck, classifyShellSeverity, matchesAskEscalation } = require('../src/governance/gate');
+const { createGate, buildGateConfig, translateAction, ownerCheck, classifyShellSeverity, matchesAskEscalation, checkGovernance, GovernanceConfigError } = require('../src/governance/gate');
+const { setMultisDir } = require('../src/config');
 
 const GOV = {
   commands: {
@@ -522,6 +523,123 @@ describe('command-severity classification (consumes bareguard classifyCommand)',
     for (const cmd of ['rm -rf /home/alice/projects/build', 'rm -rf /var/tmp/scratch/x',
                        'rm -rf /tmp/scratch', 'rm -rf ./build']) {
       assert.strictEqual(sev(cmd), 'destructive', `${cmd} should stay PIN, not wall`);
+    }
+  });
+});
+
+// bareguard 0.40+ closed defaults: an unset tools.allowlist / bash.allow / net.allowDomains ASKS a
+// human. multis must say what is open, so nothing it already allowed starts asking, and nothing
+// outside the registry runs free.
+describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no lost safety)', () => {
+  const OWNER = { isOwner: true, chatId: 'c1', senderId: 'u1' };
+  let dir, file;
+  const mk = async (governance, asked) => createGate({
+    config: { security: { checkpoint_tools: [] } },
+    governance,
+    fileless: true,
+    humanPrompt: async (event) => { asked.push(event); return { decision: 'deny' }; },
+  });
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-closed-'));
+    file = path.join(dir, 'note.txt');
+    fs.writeFileSync(file, 'hello');
+  });
+
+  it('(a) owner exec of an allowlisted benign command and a read of an allowed file run with NO human ask', async () => {
+    const asked = [];
+    const b = await mk({ commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: [dir], denied: [] } }, asked);
+    assert.strictEqual(await b.policy('exec', { command: 'ls' }, OWNER), true);
+    assert.strictEqual(await b.policy('read_file', { path: file }, OWNER), true);
+    assert.strictEqual(await b.policy('search_docs', { query: 'x' }, OWNER), true, 'a registered non-shell tool is allowlisted too');
+    assert.deepStrictEqual(asked, [], 'no ask fired');
+  });
+
+  it('(b) a tool type that is NOT in the capability registry does not run free (fail closed)', async () => {
+    const asked = [];
+    const b = await mk(GOV, asked);
+    const verdict = await b.policy('totally_unregistered_tool', { x: 1 }, OWNER);
+    assert.notStrictEqual(verdict, true);
+    assert.match(String(verdict), /\[deny: tools\.allowlist\.exclusive\]/, 'denied outright by the allowlist');
+  });
+
+  it('tools.allowlist is derived from the registry: includes bash/read and every host tool, no "*"', () => {
+    const { CAPABILITIES } = require('../src/capabilities/registry');
+    const { allowlist } = buildGateConfig({ governance: GOV }).tools;
+    assert.ok(!allowlist.includes('*'));
+    assert.ok(allowlist.includes('bash') && allowlist.includes('read'));
+    for (const cap of CAPABILITIES.filter((c) => c.kind === 'host')) {
+      const id = { exec: 'bash', read_file: 'read', send_file: 'read', grep_files: 'read', find_files: 'read' }[cap.tool.name] || cap.tool.name;
+      assert.ok(allowlist.includes(id), `${cap.tool.name} -> ${id}`);
+    }
+  });
+
+  it('(c) open_url: a public URL is allowed with no ask; loopback / link-local / private are DENIED', async () => {
+    const asked = [];
+    const b = await mk(GOV, asked);
+    assert.strictEqual(await b.policy('open_url', { url: 'https://example.com/page' }, OWNER), true);
+    assert.deepStrictEqual(asked, [], 'a public URL does not ask');
+    for (const url of ['http://127.0.0.1:8080/', 'http://localhost:23375/', 'http://169.254.169.254/latest', 'http://192.168.1.5/']) {
+      const v = await b.policy('open_url', { url }, OWNER);
+      assert.match(String(v), /\[deny: net\.denyPrivateIps\]/, url);
+    }
+    assert.deepStrictEqual(asked, [], 'private hosts are denied outright, not asked');
+  });
+
+  it('bash.allow is always set: governance with no commands denies exec (no unset-ask), as before', async () => {
+    const asked = [];
+    const b = await mk({ paths: { allowed: [dir], denied: [] } }, asked);
+    assert.match(String(await b.policy('exec', { command: 'ls' }, OWNER)), /\[deny: bash\.allow\]/);
+    assert.deepStrictEqual(asked, [], 'denied, not asked');
+  });
+
+  it('empty paths.allowed denies reads (deny, not ask)', async () => {
+    const asked = [];
+    const b = await mk({ commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: [], denied: [] } }, asked);
+    assert.match(String(await b.policy('read_file', { path: file }, OWNER)), /\[deny: fs\./);
+    assert.deepStrictEqual(asked, []);
+  });
+
+  it('(d) a bad paths.allowed entry fails with a clear error naming the entry (not a raw bareguard config error)', async () => {
+    for (const bad of ['.*', 'relative/dir', '~root/x']) {
+      await assert.rejects(
+        createGate({ governance: { commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: [bad], denied: [] } }, fileless: true }),
+        (err) => err instanceof GovernanceConfigError
+          && err.message.includes('paths.allowed[0]') && err.message.includes(JSON.stringify(bad))
+          && !/invalid bareguard config/.test(err.message),
+        bad,
+      );
+    }
+    await assert.rejects(
+      createGate({ governance: { commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: ['/'], denied: ['rel'] } }, fileless: true }),
+      /paths\.denied\[0\]/,
+    );
+  });
+
+  it('(d) blank or "*" bash entries are rejected clearly, never silently dropped', () => {
+    for (const bad of ['', '   ', '*']) {
+      assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: ['ls', bad], denylist: [] } } }),
+        (err) => err instanceof GovernanceConfigError && err.message.includes('commands.allowlist[1]'), JSON.stringify(bad));
+    }
+    assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [''] } } }), /commands\.denylist\[0\]/);
+  });
+
+  it('(d) checkGovernance (startup) rejects the on-disk governance.json with the entry named; accepts a good one', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-gov-'));
+    fs.mkdirSync(path.join(home, 'auth'), { recursive: true });
+    setMultisDir(home);
+    try {
+      const gp = path.join(home, 'auth', 'governance.json');
+      fs.writeFileSync(gp, JSON.stringify({ commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: ['.*'], denied: [] } }));
+      await assert.rejects(checkGovernance({}), /paths\.allowed\[0\].*"\.\*"/);
+      fs.writeFileSync(gp, JSON.stringify({ commands: { allowlist: ['ls'], denylist: [] }, paths: { allowed: ['/'], denied: ['~/.ssh'] } }));
+      await checkGovernance({});
+      // the shipped template must always pass startup validation
+      fs.copyFileSync(path.join(__dirname, '..', '.multis-template', 'governance.json'), gp);
+      await checkGovernance({});
+    } finally {
+      setMultisDir(null);
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

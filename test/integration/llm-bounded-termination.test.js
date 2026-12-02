@@ -25,7 +25,7 @@ const { readAuditLogs } = require('../../src/governance/audit');
 // exec allowlist is 'echo' only — 'curl …' passes arg-validation but the Axis-A
 // floor DENIES it (not in allowlist), advisory-style, so a model that repeats the
 // identical call trips bare-agent's BA-11 deny-streak (default 3) → 'denied:exec'.
-const GOV = { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: ['.*'], denied: [] } };
+const GOV = { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
 
 function execStub(ran) {
   return {

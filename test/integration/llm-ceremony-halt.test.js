@@ -33,7 +33,7 @@ const { readAuditLogs } = require('../../src/governance/audit');
 const PIN = '1234';
 // echo ∈ allowlist ∪ denylist → passes the Axis-A floor, classified DESTRUCTIVE
 // (denylist membership) so it triggers the PIN ceremony; running it is harmless.
-const GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: ['.*'], denied: [] } };
+const GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
 // NB: 'echo repro-marker' — deliberately avoids 'halt'/'shutdown'/'rm -rf ~' words
 // that classify CATASTROPHIC (which hard-walls, NOT the destructive PIN ceremony we
 // want to exercise). echo ∈ denylist → DESTRUCTIVE → PIN ceremony.

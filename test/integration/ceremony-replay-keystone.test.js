@@ -42,7 +42,7 @@ const { PendingRegistry } = require('../../src/bot/pending');
 const PIN = '1234';
 // echo ∈ allowlist ∪ denylist → passes the Axis-A floor, classified DESTRUCTIVE
 // (denylist membership) → PIN ceremony. Running it is harmless.
-const GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: ['.*'], denied: [] } };
+const GOV = { commands: { allowlist: ['echo'], denylist: ['echo'] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
 const COMMAND = 'echo repro-marker';
 const REQUEST = 'delete the scratch file';
 

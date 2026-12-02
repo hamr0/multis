@@ -157,27 +157,89 @@ function classifyShellSeverity(command, denylist) {
 }
 
 /**
+ * Gate action identities multis emits, derived from the capability registry (the single
+ * vocabulary) so a new registered host tool is covered automatically. bareguard 0.40+
+ * closes an unset `tools.allowlist` (every action ASKS), so we say what is open. Identity
+ * = `action.tool ?? action.type`: exec/read_file/… are translated to type `bash`/`read`
+ * (no `tool` field, see makeActionTranslator); every other tool goes through bare-agent's
+ * default translator and keeps its own name. An unregistered type is NOT listed, so it
+ * still asks/denies (fail closed). App-verbs never reach the gate, so only host tools count.
+ */
+function gateToolAllowlist() {
+  // Lazy: registry requires this module (classifyShellSeverity), so a top-level require cycles.
+  const { CAPABILITIES } = require('../capabilities/registry');
+  const ids = new Set();
+  for (const cap of CAPABILITIES) {
+    if (cap.kind === 'host' && cap.tool) ids.add(TOOL_TYPE[cap.tool.name] || cap.tool.name);
+  }
+  return [...ids];
+}
+
+/** A governance.json problem the owner must fix by hand; the message names file + entry. */
+class GovernanceConfigError extends Error {}
+
+/**
+ * Fail closed and readable on a bad governance.json entry, BEFORE bareguard's Gate throws a
+ * raw "invalid bareguard config" at the first chat turn. Never drops an entry silently.
+ * Path entries must be absolute or `~`/`~/x` (a regex like ".*" is not a path); command
+ * entries must be non-blank and not "*" (a sole "*" would open every command in bareguard).
+ */
+function validateGovernance(governance) {
+  const bad = (list, entry, why) => new GovernanceConfigError(
+    `governance.json: ${list} entry ${JSON.stringify(entry)} ${why}`);
+  for (const key of ['allowed', 'denied']) {
+    const list = governance?.paths?.[key];
+    if (list == null) continue;
+    if (!Array.isArray(list)) throw new GovernanceConfigError(`governance.json: paths.${key} must be an array`);
+    list.forEach((e, i) => {
+      const where = `paths.${key}[${i}]`;
+      if (typeof e !== 'string' || e === '') throw bad(where, e, 'must be a non-empty string');
+      if (!path.isAbsolute(expandHome(e))) {
+        throw bad(where, e, 'must be an absolute path or start with "~/" (patterns and relative paths are not supported)');
+      }
+    });
+  }
+  for (const key of ['allowlist', 'denylist']) {
+    const list = governance?.commands?.[key];
+    if (list == null) continue;
+    if (!Array.isArray(list)) throw new GovernanceConfigError(`governance.json: commands.${key} must be an array`);
+    list.forEach((e, i) => {
+      const where = `commands.${key}[${i}]`;
+      if (typeof e !== 'string' || e.trim() === '') throw bad(where, e, 'must be a non-blank command name');
+      if (e.trim() === '*') throw bad(where, e, 'is not allowed ("*" would open every command)');
+    });
+  }
+}
+
+/**
  * @param {object} args
  */
 function buildGateConfig({ governance, security, audit, budget, llm }) {
+  validateGovernance(governance);
   const cfg = {};
 
-  if (governance?.commands) {
-    // bash.allow = the commands PERMITTED to run = allowlist (benign) ∪ denylist
-    // (destructive, permitted *after* ceremony). The denylist's role is SEVERITY
-    // CLASSIFICATION (→ PIN / PIN+CONFIRM in the M9 core), NOT permission — so its
-    // commands must pass this floor to *reach* the ceremony. A command in NEITHER
-    // list (e.g. `make`, `docker`) stays unpermitted → the floor denies it. Without
-    // the union, a destructive command is walled at the floor and never ceremonies
-    // (the bug that silently broke the slash door's destructive path). The core
-    // reads the raw denylist (surfaced separately) to classify; this union only
-    // governs floor-admission.
-    const allowlist = governance.commands.allowlist || [];
-    const denylist = governance.commands.denylist || [];
-    cfg.bash = {
-      allow: [...allowlist, ...denylist],
-    };
-  }
+  // bareguard 0.40+ closed defaults: an unset tools.allowlist / bash.allow / net.allowDomains
+  // ASKS a human instead of allowing. multis says what is open, so no action ever falls to
+  // the unset-ask (no new human prompts).
+  cfg.tools = { allowlist: gateToolAllowlist() };
+
+  // bash.allow = the commands PERMITTED to run = allowlist (benign) ∪ denylist
+  // (destructive, permitted *after* ceremony). The denylist's role is SEVERITY
+  // CLASSIFICATION (→ PIN / PIN+CONFIRM in the M9 core), NOT permission — so its
+  // commands must pass this floor to *reach* the ceremony. A command in NEITHER
+  // list (e.g. `make`, `docker`) stays unpermitted → the floor denies it. Without
+  // the union, a destructive command is walled at the floor and never ceremonies
+  // (the bug that silently broke the slash door's destructive path). The core
+  // reads the raw denylist (surfaced separately) to classify; this union only
+  // governs floor-admission. Always set (`[]` when governance has no commands):
+  // an absent block denies every command, as before, never the 0.40 unset-ask.
+  cfg.bash = {
+    allow: [...(governance?.commands?.allowlist || []), ...(governance?.commands?.denylist || [])],
+  };
+
+  // open_url is the only tool carrying a URL. Any public host is fine; loopback/private/
+  // link-local hosts stay denied via bareguard's denyPrivateIps (default ON, left alone).
+  cfg.net = { allowDomains: ['*'] };
 
   if (governance?.paths) {
     cfg.fs = {
@@ -324,6 +386,21 @@ function loadGovernance() {
 }
 
 /**
+ * Startup check: load governance.json and dry-construct a fileless Gate from it (no I/O, no
+ * init), so a bad entry or a symlinked scope root throws a GovernanceConfigError here, once,
+ * with the entry named. Same builder + constructor createGate uses, so they cannot disagree.
+ */
+async function checkGovernance(config) {
+  const { bareguard } = await loadDeps();
+  const cfg = buildGateConfig({ governance: loadGovernance(), security: config?.security, llm: config?.llm, audit: { path: null } });
+  try {
+    new bareguard.Gate(cfg);
+  } catch (err) {
+    throw new GovernanceConfigError(`governance.json rejected by bareguard: ${err.message}`);
+  }
+}
+
+/**
  * Create a Gate for the multis process. Shared budget + audit across all chats.
  *
  * @param {object} opts
@@ -378,7 +455,13 @@ async function createGate(opts = {}) {
     cfg.humanChannelTimeoutMs = opts.config.security.checkpoint_timeout * 1000;
   }
 
-  const gate = new Gate(cfg);
+  let gate;
+  try {
+    gate = new Gate(cfg);
+  } catch (err) {
+    // bareguard validates scopes at construct (e.g. a symlinked scope root); say which file.
+    throw new GovernanceConfigError(`governance.json rejected by bareguard: ${err.message}`);
+  }
   await gate.init();
 
   const wired = wireGate(gate, {
@@ -443,6 +526,9 @@ module.exports = {
   ownerCheck,
   loadGovernance,
   makeActionTranslator,
+  validateGovernance,
+  checkGovernance,
+  GovernanceConfigError,
   classifyShellSeverity,
   matchesAskEscalation,
 };
