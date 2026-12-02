@@ -460,7 +460,7 @@ Chunks outside role **never reach the LLM context**. This is the hard boundary.
 
 ## 7. Governance + Security
 
-### Governance — bareguard Gate (bareguard 0.41 + bare-agent 0.62; originally built on 0.4.2 / 0.10.2)
+### Governance — bareguard Gate (bareguard 0.41 + bare-agent 0.63; originally built on 0.4.2 / 0.10.2)
 
 As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `Loop` via `wireGate(gate)`. One `humanChannel` callback handles every ask/halt event; one structured JSONL audit at `~/.multis/logs/gate.jsonl` records every gate decision; `budget.maxCostUsd` covers both LLM and tool spend via `Loop({onLlmResult, onToolResult})`. multis is bareguard's first production adopter — v0.14.0 closed the last seam (no more `*2` arithmetic, no more `bash.cmd` / `fs.path` field hoisting).
 
