@@ -23,7 +23,7 @@ Personal chatbot/assistant that runs locally. Control your laptop and query your
 - bare-agent ^0.65.0 (Loop, Retry, CircuitBreaker, Scheduler, Planner/runPlan, wireGate + actionTranslator, HaltError)
 - cron-parser ^5.10.1 (`/cron`; optional in bare-agent, declared here so it is always installed)
 - bareguard ^0.41.0 (Gate, audit, budget, humanChannel, classifyCommand, limits.maxToolRounds — ESM, dynamic-imported from CJS)
-- litectx ^0.36.0 (docs + memory store: ingest/recall/remember/forget, assemble — ESM, dynamic-imported from CJS)
+- litectx ^0.44.0 (docs + memory store: ingest/recall/remember/forget, assemble — ESM, dynamic-imported from CJS)
 - Beeper Desktop API on localhost:23373 (opt-in)
 - LLM: Anthropic, OpenAI, Ollama (configurable via .env)
 
