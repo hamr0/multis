@@ -634,11 +634,32 @@ describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no 
       }
     }
     // The second row sits close to what is rejected: dots, "+", "~", "-", "_", "=".
-    for (const ok of ['git status', 'ls -la', 'npm run', 'node', './script.sh', '/usr/bin/env', 'g++', 'python3.12',
-      'clang++', '../script.sh', '~/bin/run.sh', 'a.out', 'x86_64-linux-gnu-gcc', 'make CC=gcc']) {
-      for (const key of ['allowlist', 'denylist']) {
+    // A path is fine to allow; in the denylist only the bare name or a relative path works.
+    const names = ['git status', 'ls -la', 'npm run', 'node', 'g++', 'python3.12', 'clang++', 'a.out',
+      'x86_64-linux-gnu-gcc', 'make CC=gcc', 'bin/tool', 'user@host', 'date +%s', 'ps -o pid,comm', 'scp a:b'];
+    const paths = ['./script.sh', '/usr/bin/env', '../script.sh', '~/bin/run.sh'];
+    for (const [key, list] of [['allowlist', [...names, ...paths]], ['denylist', names]]) {
+      for (const ok of list) {
         assert.doesNotThrow(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [ok] } } }), `${key} ${ok}`);
       }
+    }
+  });
+
+  it('(d) a mistyped command entry is rejected: it would load and never match', () => {
+    for (const bad of ['ls;', 'cat>', 'ls]', 'ls<', 'ls&', 'ls!', 'ls#', 'ls`', 'ls"', "ls'", 'curl;', 'ls ', ' ls', 'git  status', 'ls\t-la', 'ls\n']) {
+      for (const key of ['allowlist', 'denylist']) {
+        assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [bad] } } }),
+          (err) => err instanceof GovernanceConfigError && err.message.includes(`commands.${key}[0] entry ${JSON.stringify(bad)}`)
+            && /literal command prefix/.test(err.message), `${key} ${JSON.stringify(bad)}`);
+      }
+    }
+  });
+
+  it('(d) a denylist path is rejected: its PIN pattern can never match', () => {
+    for (const bad of ['/usr/bin/curl', './curl', '../curl', '~/bin/curl', '.bin/curl']) {
+      assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [bad] } } }),
+        (err) => err instanceof GovernanceConfigError && err.message.includes('commands.denylist[0]')
+          && /bare command name, e\.g\. "curl"/.test(err.message), bad);
     }
   });
 

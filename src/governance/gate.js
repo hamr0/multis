@@ -207,12 +207,20 @@ function validateGovernance(governance) {
       const where = `commands.${key}[${i}]`;
       if (typeof e !== 'string' || e.trim() === '') throw bad(where, e, 'must be a non-blank command name');
       if (e.trim() === '*') throw bad(where, e, 'is not allowed ("*" would open every command)');
-      // bareguard matches a command entry as a LITERAL prefix on a word boundary (no regex/glob).
-      // These characters are regex/glob syntax or shell metacharacters (which bareguard denies
-      // outright), so an entry containing one can never match a real command.
-      const meta = e.match(/[*^$\[(|\\?{})]|\.[+*]/);
-      if (meta) {
-        throw bad(where, e, `contains ${JSON.stringify(meta[0])}; bareguard matches a literal command prefix, not a regex or glob, so this entry would never match (write the command name, e.g. "ls")`);
+      // bareguard matches a command entry as a LITERAL prefix on a word boundary (no regex/glob),
+      // so a stray character or space loads fine and never matches. Allow only what a command
+      // name and its arguments are made of, words separated by one space.
+      // (".+" is made of allowed characters but is a regex, never part of a command.)
+      const odd = e.match(/[^\w./+@:=~%, -]|\.\+/);
+      if (odd || e !== e.trim() || e.includes('  ')) {
+        const what = odd ? `contains ${JSON.stringify(odd[0])}` : 'has a leading, trailing or double space';
+        throw bad(where, e, `${what}; bareguard matches a literal command prefix, not a regex, glob or shell line, so this entry would not match as written (write the command name, e.g. "ls")`);
+      }
+      // A denylisted name is matched as \bname\b to ask for the PIN. That cannot match an entry
+      // starting with "/", "." or "~", which would then run its command with no PIN.
+      if (key === 'denylist' && e.includes('/') && !/^\w/.test(e)) {
+        const name = e.split(' ')[0].split('/').pop() || 'curl';
+        throw bad(where, e, `is a path, which would never ask for your PIN; write the bare command name, e.g. ${JSON.stringify(name)}`);
       }
     });
   }
