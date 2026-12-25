@@ -642,7 +642,7 @@ Built-in scheduler via bare-agent's `Scheduler`, runs inside the daemon process.
 | `/remind <duration> <action>` | One-shot reminder | `/remind 2h check inbox` |
 | `/cron <expression> <action>` | Recurring scheduled task | `/cron 0 9 * * 1-5 morning briefing` |
 | `/jobs` | List active scheduled jobs | |
-| `/cancel <id>` | Cancel a scheduled job | `/cancel job-abc123` |
+| `/cancel <id>` | Cancel a scheduled job | `/cancel 2` |
 
 Duration format: `1m`, `5m`, `1h`, `2h`, `1d`, etc. Cron uses standard 5-field expressions.
 
@@ -1073,12 +1073,13 @@ Three tiers of proactive behavior, from simple to autonomous.
 
 `/remind` and `/cron` accept `--agent` flag. When a job fires with `agentic: true`, the tick handler runs `runAgentLoop` instead of sending plain text. The agent has the owner's full toolset (search docs, recall memory, exec, etc.) and sends the result to the originating chat.
 
-- Jobs store `chatId` and `platformName` — resolved at fire time, not from closure
+- Jobs store `chatId`, `platformName` and `agentic` inside the Scheduler's `action` field (`unpackJob` flattens it) — resolved at fire time, not from closure
+- No PIN can be collected during a job, so a destructive command is never run, PIN set or not (`ctx.unattended` in `runGovernedAction`); the owner gets one fixed notice per run and `audit.log` gets a `skipped-needs-pin` / `skipped-no-pin` line. Catastrophic commands are always blocked
 - Agentic jobs always run as owner (only owner can create them)
 - Memory/RAG context loaded for the job's chatId at fire time
 - Max 5 tool rounds (configurable via `config.llm.max_tool_rounds`)
 - Errors caught per-job, logged, sent to chat as "Job [id] failed: ..."
-- Backward-compatible: old jobs without `agentic` field fall back to plain text
+- Jobs saved by older versions have no chat: never delivered, never auto-deleted; listed in `/jobs`, removed with `/cancel`
 
 ```
 /remind 2h check inbox                    → plain text

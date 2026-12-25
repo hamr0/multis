@@ -14,7 +14,7 @@ const { buildToolRegistry, getToolsForUser, loadToolsConfig } = require('../tool
 const { adaptTools } = require('../tools/adapter');
 const { getPlatform } = require('../tools/platform');
 const { Loop, Retry, CircuitBreaker, HaltError, unitAssembler } = require('bare-agent');
-const { getScheduler, parseRemind, parseCron, formatJob } = require('./scheduler');
+const { getScheduler, unpackJob, parseRemind, parseCron, formatJob } = require('./scheduler');
 const { createGate } = require('../governance/gate');
 const { createHumanPrompt, createCeremonyPrompt, createVerifyPin } = require('../governance/human-channel');
 const { PendingRegistry } = require('./pending');
@@ -1190,6 +1190,10 @@ function wrapToolThroughCore(adaptedTool, govCtx, { verifyPin, pinConfigured, ce
     execute: (_cap, args) => original(args), // delegate → adapter (tool_call audit + tool.execute)
   });
   const renderDenied = (r) => {
+    if (r.reason === 'unattended') {
+      govCtx.unattended.skip(r); // the job sends its own fixed notice to the owner
+      return 'Skipped: this command needs the owner\'s PIN and a scheduled job cannot collect one. Do not retry it.';
+    }
     if (r.reason === 'owner_only') return 'Denied: this action requires owner privileges.';
     if (r.reason === 'catastrophic_blocked') return 'Blocked: that command is too destructive to run through me — please do it yourself in a terminal.';
     if (/_ceremony_declined$/.test(r.reason || '')) return r.message || 'Action cancelled — the required PIN was not provided.';
@@ -1282,6 +1286,8 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     // The conversational request driving this turn — rides a parked ceremony ask so
     // the dispatcher records (request → outcome) at the PIN reply (M10 §5).
     requestText: ctx.requestText || null,
+    // Set by the scheduler tick only: ceremonies are skipped, never run or parked.
+    unattended: ctx.unattended || null,
   };
   // Park-and-resume needs the shared registry + an interactive channel to prompt
   // and to deliver the deferred result. Present on the interactive /ask path; absent
@@ -2200,7 +2206,17 @@ async function routeAgents(msg, platform, agentRegistry) {
  * Agentic jobs run through runAgentLoop with owner's full toolset.
  */
 function createSchedulerTick({ platformRegistry, config, provider, indexer, getMem, memCfg, allTools, toolsConfig, runtimePlatform, maxToolRounds, gov }) {
+  const undeliverable = new Set(); // logged once per process
   return async (job) => {
+    // Jobs saved by older versions carry no chat: never send, never auto-delete.
+    if (!job.chatId) {
+      if (!undeliverable.has(job.id)) {
+        undeliverable.add(job.id);
+        console.error(`[scheduler] Job ${job.id} has no chat and cannot be delivered; remove it with /cancel ${job.id} and create it again.`);
+      }
+      return;
+    }
+
     const platform = platformRegistry.get(job.platformName) || platformRegistry.values().next().value;
     if (!platform) {
       console.error(`[scheduler] No platform for job ${job.id} (${job.platformName})`);
@@ -2218,6 +2234,8 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
       return;
     }
 
+    // Tool calls the governed core skipped for want of a PIN. One notice per run.
+    const skipped = [];
     try {
       const admin = true; // agentic jobs always run as owner
       const userTools = getToolsForUser(allTools || [], admin, toolsConfig);
@@ -2232,7 +2250,7 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
 
       const answer = await runAgentLoop(provider, [{ role: 'user', content: job.action }], userTools, {
         system,
-        ctx: { senderId: config.owner_id, chatId: job.chatId, isOwner: admin, runtimePlatform, indexer, provider, memoryManager: mem, platform, platformName: job.platformName, config, platformRegistry },
+        ctx: { senderId: config.owner_id, chatId: job.chatId, isOwner: admin, runtimePlatform, indexer, provider, memoryManager: mem, platform, platformName: job.platformName, config, platformRegistry, unattended: { skip: (r) => skipped.push(r) } },
         config,
         gov,
       });
@@ -2242,7 +2260,35 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
       await platform.send(job.chatId, `Job [${job.id}] failed: ${err.message}`);
       console.error(`[scheduler] Agentic job ${job.id} error: ${err.message}`);
     }
+
+    // Fixed text, not the model's: it must reach the owner even if the model says nothing.
+    // The command itself stays out of chat (it can carry secrets); audit.log has it.
+    if (skipped.length) {
+      await platform.send(job.chatId, skipped[0].noPin
+        ? `⚠️ Job [${job.id}]: a risky command was skipped because no PIN is set. Run \`multis init\` to set one.`
+        : `⚠️ Job [${job.id}]: a command was skipped because it needs your PIN, which a scheduled job can't ask for. Run it yourself with /exec.`);
+    }
   };
+}
+
+/**
+ * Save a /remind or /cron job. multis' fields ride inside `action` (see unpackJob).
+ * Returns the job id, or null after telling the owner the schedule is unusable.
+ */
+async function addJob(msg, platform, type, { schedule, action, agentic }) {
+  try {
+    return getScheduler().add({
+      type,
+      schedule,
+      action: { action, agentic, chatId: String(msg.chatId), platformName: msg.platform },
+    });
+  } catch (err) {
+    // RangeError = a duration too large for a date. Anything else (e.g. save failed) is not ours.
+    if (!(err instanceof RangeError) && !/Cannot parse schedule/.test(err.message)) throw err;
+    const what = type === 'recurring' ? 'cron expression' : 'duration';
+    await platform.send(msg.chatId, `"${schedule}" is not a valid ${what}. Nothing was scheduled.`);
+    return null;
+  }
 }
 
 async function routeRemind(msg, platform, config, provider, toolDeps) {
@@ -2256,17 +2302,10 @@ async function routeRemind(msg, platform, config, provider, toolDeps) {
     return;
   }
 
-  const scheduler = getScheduler();
-  const job = scheduler.add({
-    schedule: parsed.schedule,
-    action: parsed.action,
-    type: 'one-shot',
-    agentic: parsed.agentic || false,
-    chatId: String(msg.chatId),
-    platformName: msg.platform
-  });
+  const id = await addJob(msg, platform, 'once', parsed);
+  if (id === null) return;
   const tag = parsed.agentic ? ' [agent]' : '';
-  await platform.send(msg.chatId, `Reminder set: "${parsed.action}" in ${parsed.schedule}${tag} [${job.id}]`);
+  await platform.send(msg.chatId, `Reminder set: "${parsed.action}" in ${parsed.schedule}${tag} [${id}]`);
   logAudit({ action: 'remind', user_id: msg.senderId, schedule: parsed.schedule, jobAction: parsed.action, agentic: parsed.agentic });
 }
 
@@ -2281,17 +2320,10 @@ async function routeCron(msg, platform, config, provider, toolDeps) {
     return;
   }
 
-  const scheduler = getScheduler();
-  const job = scheduler.add({
-    schedule: parsed.schedule,
-    action: parsed.action,
-    type: 'recurring',
-    agentic: parsed.agentic || false,
-    chatId: String(msg.chatId),
-    platformName: msg.platform
-  });
+  const id = await addJob(msg, platform, 'recurring', parsed);
+  if (id === null) return;
   const tag = parsed.agentic ? ' [agent]' : '';
-  await platform.send(msg.chatId, `Cron job added: "${parsed.action}"${tag} [${job.id}]`);
+  await platform.send(msg.chatId, `Cron job added: "${parsed.action}"${tag} [${id}]`);
   logAudit({ action: 'cron', user_id: msg.senderId, schedule: parsed.schedule, jobAction: parsed.action, agentic: parsed.agentic });
 }
 
@@ -2300,8 +2332,7 @@ async function routeJobs(msg, platform, config) {
     await platform.send(msg.chatId, 'Owner only command.');
     return;
   }
-  const scheduler = getScheduler();
-  const jobs = scheduler.list();
+  const jobs = getScheduler().list().filter((j) => j.status === 'active').map(unpackJob);
   if (jobs.length === 0) {
     await platform.send(msg.chatId, 'No active jobs.');
     return;
@@ -2320,8 +2351,11 @@ async function routeCancel(msg, platform, config, jobId) {
     return;
   }
   const scheduler = getScheduler();
-  const removed = scheduler.remove(jobId.trim());
-  if (removed) {
+  // Digits only: Number() alone would also take "0x2", "2e0" and "".
+  const id = jobId.trim();
+  const job = /^\d+$/.test(id) && scheduler.list().find((j) => j.status === 'active' && j.id === Number(id));
+  if (job) {
+    scheduler.remove(job.id);
     await platform.send(msg.chatId, `Job ${jobId} cancelled.`);
     logAudit({ action: 'cancel_job', user_id: msg.senderId, jobId });
   } else {

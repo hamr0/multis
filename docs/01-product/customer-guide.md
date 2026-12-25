@@ -699,7 +699,7 @@ The rate limit above caps how many *replies* a contact gets; a separate **write 
 
 ```
 /jobs                # List all active jobs with IDs
-/cancel abc123       # Cancel a specific job
+/cancel 2            # Cancel job 2 (the number shown by /jobs)
 ```
 
 Jobs persist to disk and survive restarts.
@@ -715,6 +715,10 @@ Add `--agent` to any reminder or cron job to run the full AI agent instead of ju
 ```
 
 Without `--agent`, jobs send the action text as a plain reminder (backward-compatible).
+
+An `--agent` job runs with nobody there to type a PIN, so a risky command (one that would need your PIN) is never run, whether or not a PIN is set. multis tells you once per job run that it skipped one: run it yourself with `/exec`, or, if no PIN is set, run `multis init` to set one. Harmless commands still run.
+
+Jobs created before this version have no chat to deliver to. They still show in `/jobs`; remove them with `/cancel <job-id>` and create them again.
 
 ---
 
