@@ -48,6 +48,7 @@ function parseRemind(args) {
   let action = match[2];
   const agentic = action.includes('--agent');
   if (agentic) action = action.replace(/\s*--agent\s*/, ' ').trim();
+  if (!action.trim()) return null;
   // The Scheduler only takes lowercase units; the action text keeps its case.
   return { schedule: match[1].toLowerCase(), action, agentic };
 }
@@ -65,6 +66,7 @@ function parseCron(args) {
   let action = match[2];
   const agentic = action.includes('--agent');
   if (agentic) action = action.replace(/\s*--agent\s*/, ' ').trim();
+  if (!action.trim()) return null;
   return { schedule: match[1], action, agentic };
 }
 

@@ -417,6 +417,17 @@ describe('a message that cannot be sent', () => {
   });
 });
 
+describe('--agent with no task', () => {
+  for (const [command, usage] of [['/remind 5m --agent', /^Usage: \/remind/], ['/cron 0 9 * * * --agent', /^Usage: \/cron/]]) {
+    it(`${command} shows the usage text and schedules nothing`, async () => {
+      const { say, telegram } = start();
+      await say(command);
+      assert.match(last(telegram), usage);
+      assert.strictEqual(saved().length, 0);
+    });
+  }
+});
+
 describe('tool-round limit', () => {
   it('every run of a recurring agent job gets the full limit', async () => {
     const ran = [];
