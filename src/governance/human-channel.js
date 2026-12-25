@@ -16,8 +16,8 @@
 /**
  * Resolve the owner's approval channel (#7). Prefers Telegram, where owner_id is
  * both the chat and the sender (DM), so the prompt and the reply-wait are
- * deterministic. Returns null when there's no such channel — callers fall back
- * to the requester (on a Beeper-only deploy the requester is the owner anyway).
+ * deterministic. Returns null when there's no such channel — callers then fall
+ * back to the requester, but only if the requester is the owner.
  */
 function resolveOwnerRoute(config, platformRegistry) {
   const ownerId = config?.owner_id;
@@ -40,9 +40,14 @@ function createHumanPrompt({ platformRegistry, pinManager, config, autoResponder
     const reqCtx = event.action?._ctx || {};
     // #7: route approvals to the OWNER, never the requester — otherwise any
     // future non-owner-reachable ask-gated tool would be self-approvable. Falls
-    // back to the requester only when no deterministic owner channel exists
-    // (e.g. a Beeper-only deploy, where the requester note-to-self IS the owner).
-    const route = resolveOwnerRoute(config, platformRegistry) || {
+    // back to the requester only when no deterministic owner channel exists AND
+    // the requester is the owner (a Beeper-only deploy's note-to-self). A contact
+    // is never written to: a halt notice carries the spend figures.
+    const ownerRoute = resolveOwnerRoute(config, platformRegistry);
+    if (!ownerRoute && !reqCtx.isOwner) {
+      return { decision: event.kind === 'halt' ? 'terminate' : 'deny', reason: 'humanChannel: no owner channel' };
+    }
+    const route = ownerRoute || {
       senderId: reqCtx.senderId, chatId: reqCtx.chatId, platformName: reqCtx.platform,
     };
     const { senderId, chatId, platformName } = route;

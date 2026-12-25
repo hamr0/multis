@@ -51,8 +51,36 @@ describe('createHumanPrompt — Beeper asks fail closed (serial-poll, no inline 
     const registry = new Map([['beeper', beeper]]); // no Telegram → requester IS the owner
     const humanPrompt = createHumanPrompt({ platformRegistry: registry, config: { owner_id: 'owner1' }, pending, timeoutMs: 1000 });
 
-    const r = await humanPrompt(askEvent({ senderId: 'self', chatId: 'self_chat', platform: 'beeper' }));
+    const r = await humanPrompt(askEvent({ senderId: 'self', chatId: 'self_chat', platform: 'beeper', isOwner: true }));
     assert.strictEqual(r.decision, 'deny', 'beeper ask fails closed even for the owner');
     assert.strictEqual(beeper.sent.at(-1).chatId, 'self_chat', 'owner notified on their own chat');
+  });
+});
+
+describe('createHumanPrompt — no owner channel: only the owner may be written to', () => {
+  const halt = (reqCtx) => ({ kind: 'halt', rule: 'budget.maxCostUsd', reason: 'spent $3 >= cap $2', action: { type: 'bash', _ctx: reqCtx } });
+
+  for (const platformName of ['beeper', 'telegram']) {
+    for (const [kind, event, decision] of [['halt', halt, 'terminate'], ['ask', askEvent, 'deny']]) {
+      it(`${platformName}: a contact's ${kind} sends nothing to their chat and fails closed`, async () => {
+        const platform = mockPlatform();
+        const pending = new PendingRegistry();
+        // Telegram here is the requester's own platform with no owner_id set: no owner route.
+        const humanPrompt = createHumanPrompt({ platformRegistry: new Map([[platformName, platform]]), config: {}, pending, timeoutMs: 20 });
+        const r = await humanPrompt(event({ senderId: 'cust', chatId: 'cust_chat', platform: platformName, isOwner: false }));
+        assert.strictEqual(r.decision, decision);
+        assert.strictEqual(r.notified, undefined);
+        assert.deepStrictEqual(platform.sent, []);
+        assert.strictEqual(deliver(pending, 'cust_chat', 'cust', 'yes'), false);
+      });
+    }
+  }
+
+  it("a Beeper-only owner gets their own halt notice", async () => {
+    const platform = mockPlatform();
+    const humanPrompt = createHumanPrompt({ platformRegistry: new Map([['beeper', platform]]), config: {} });
+    const r = await humanPrompt(halt({ senderId: 'self', chatId: 'self_chat', platform: 'beeper', isOwner: true }));
+    assert.strictEqual(r.notified, 'self_chat');
+    assert.strictEqual(platform.sent[0].chatId, 'self_chat');
   });
 });

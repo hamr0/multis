@@ -46,7 +46,7 @@ function scriptedProvider({ costUsd, delay } = {}) {
   };
 }
 
-function boot({ security = {}, provider = scriptedProvider(), fileless = false, reuse } = {}) {
+function boot({ security = {}, provider = scriptedProvider(), fileless = false, reuse, extraTools = [] } = {}) {
   if (!reuse) {
     env = createTestEnv({
       allowed_users: ['user1'], owner_id: 'user1',
@@ -57,18 +57,19 @@ function boot({ security = {}, provider = scriptedProvider(), fileless = false, 
   const ran = [];
   const tools = TOOLS.filter((t) => t.name === 'exec')
     .map((t) => ({ ...t, execute: async ({ command }) => { ran.push(command); return `ran: ${command}`; } }));
+  const episodes = [];
   const router = createMessageRouter(env.config, {
-    provider, tools, toolsConfig: {}, runtimePlatform: 'linux', governanceFile: GOV, fileless,
+    provider, tools: [...tools, ...extraTools], toolsConfig: {}, runtimePlatform: 'linux', governanceFile: GOV, fileless,
     // Fileless keeps no budget file of its own; a cost cap needs one to span runs.
     budgetFile: fileless ? path.join(env.tmpDir, 'budget.json') : undefined,
     memoryBaseDir: env.memoryBaseDir,
-    indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async () => ({}), promotionSweep: async () => 0 },
+    indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async (scope, body) => { episodes.push([scope, body]); return {}; }, promotionSweep: async () => 0 },
   });
   const telegram = mockPlatform();
   router.registerPlatform('telegram', telegram);
   // The owner's Telegram DM: chatId === owner_id, where halt notices are routed.
   const say = (text, overrides) => router(msg(text, { chatId: 'user1', ...overrides }), telegram);
-  return { router, telegram, say, ran };
+  return { router, telegram, say, ran, episodes };
 }
 
 const texts = (platform) => platform.sent.map((m) => m.text);
@@ -173,6 +174,7 @@ describe('max_tool_rounds is per question', () => {
 describe('the cost cap still spans every question', () => {
   const capped = (extra) => ({ security: { max_cost_per_run: 2.5 }, provider: scriptedProvider({ costUsd: 1 }), ...extra });
   const SPENT = /Stopped — budget\.maxCostUsd/;
+  const REACHED = /^Spending limit reached/;
 
   for (const fileless of [false, true]) {
     it(`accumulates across questions (${fileless ? 'fileless' : 'budget file'})`, async () => {
@@ -180,9 +182,10 @@ describe('the cost cap still spans every question', () => {
       await say('/ask tools:1'); // $2
       assert.strictEqual(ran.length, 1);
       await say('/ask tools:1'); // first round takes spend to $3
+      assert.match(texts(telegram).at(-1), SPENT); // the gate's notice, mid-question
       await say('/ask tools:1');
       assert.strictEqual(ran.length, 1);
-      assert.match(texts(telegram).at(-1), SPENT);
+      assert.match(texts(telegram).at(-1), REACHED); // no model call at all
       assert.ok(!texts(telegram).some((t) => /halt:/.test(t)), texts(telegram).join(' | '));
     });
   }
@@ -193,10 +196,140 @@ describe('the cost cap still spans every question', () => {
     const second = boot(capped({ reuse: true }));
     await second.say('/ask tools:1');
     assert.deepStrictEqual(second.ran, []);
+    assert.match(texts(second.telegram).at(-1), REACHED);
     fs.rmSync(path.join(env.tmpDir, '.multis', 'run', 'budget.json'));
     const third = boot(capped({ reuse: true }));
     await third.say('/ask tools:1');
     assert.deepStrictEqual(third.ran, []);
-    assert.match(texts(third.telegram).at(-1), SPENT);
+    assert.match(texts(third.telegram).at(-1), REACHED);
+  });
+});
+
+// A spent cap stops chat too, not only tools. Cap $2.50, each model call $1.
+describe('a spent cost cap stops chat', () => {
+  const HANDOFF = "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
+  const OWNER_REPLY = 'Spending limit reached ($3.00 spent, limit $2.50). To lift it: raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then restart multis.';
+  const LEAK = /\$|budget|maxCost|spen[dt]|limit \$/i;
+
+  /** boot() with a capped, call-counting model; `spend()` takes the total to $3 with three owner texts. */
+  function capped(opts = {}) {
+    const script = opts.provider || scriptedProvider({ costUsd: 1 });
+    const provider = { calls: 0, generate: async (...a) => { provider.calls++; return script.generate(...a); } };
+    const t = boot({ security: { max_cost_per_run: 2.5 }, ...opts, provider });
+    const spend = async () => { for (let i = 0; i < 3; i++) await t.say(`/ask hi ${i}`); };
+    return { ...t, provider, spend };
+  }
+  const beeperPlatform = (router) => {
+    const beeper = { ...mockPlatform(), getAdminChatIds: () => ['bp-self'] };
+    router.registerPlatform('beeper', beeper);
+    return beeper;
+  };
+  const contact = (router, beeper, text, chatId, routeAs = 'business') =>
+    router(msg(text, { platform: 'beeper', chatId, senderId: `${chatId}-sender`, routeAs }), beeper);
+  const appAudit = (action) => fs.readFileSync(path.join(env.tmpDir, '.multis', 'logs', 'audit.log'), 'utf8')
+    .trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.action === action);
+
+  it('the owner is told how to lift it, no model call is made, and the message is kept', async () => {
+    const { say, spend, telegram, provider, episodes } = capped();
+    await spend();
+    assert.strictEqual(provider.calls, 3);
+    await say('/ask one more');
+    assert.strictEqual(provider.calls, 3);
+    assert.strictEqual(texts(telegram).at(-1), OWNER_REPLY);
+    assert.ok(episodes.at(-1)[1].startsWith('User: one more'), episodes.at(-1)[1]);
+  });
+
+  it('the steps in that reply work; raising the cap alone does not', async () => {
+    const first = capped();
+    await first.spend();
+    const budgetFile = path.join(env.tmpDir, '.multis', 'run', 'budget.json');
+    const restarted = capped({ reuse: true, security: { max_cost_per_run: 10 } });
+    await restarted.say('/ask again');
+    assert.strictEqual(restarted.provider.calls, 0, 'the old cap is kept in budget.json');
+    fs.rmSync(budgetFile);
+    await restarted.say('/ask again');
+    assert.strictEqual(texts(restarted.telegram).at(-1), 'answered again');
+  });
+
+  for (const telegramToo of [true, false]) {
+    it(`a contact gets the hand-off line once, a human is told, then silence (${telegramToo ? 'Telegram + Beeper' : 'Beeper only'})`, async () => {
+      const t = capped();
+      await t.spend();
+      const router = telegramToo ? t.router : capped({ reuse: true }).router;
+      const beeper = beeperPlatform(router);
+      const chat = telegramToo ? 'cust-a' : 'cust-b';
+      const tgBefore = t.telegram.sent.length;
+      await contact(router, beeper, 'refund please', chat);
+      await contact(router, beeper, 'hello?', chat);
+
+      assert.deepStrictEqual(beeper.sent.filter((m) => m.chatId === chat).map((m) => m.text), [HANDOFF]);
+      const notes = [...beeper.sent.filter((m) => m.chatId === 'bp-self'), ...t.telegram.sent.slice(tgBefore)];
+      assert.strictEqual(notes.length, telegramToo ? 2 : 1, JSON.stringify(notes));
+      for (const n of notes) assert.match(n.text, new RegExp(`^\\[Spending limit\\] ${chat} `));
+      assert.strictEqual(appAudit('spend_cap').filter((l) => l.chatId === chat).length, 1);
+      assert.strictEqual(t.provider.calls, 3);
+    });
+  }
+
+  it("a contact's messages are still stored, and the configured hand-off text is used", async () => {
+    const t = capped();
+    env.config.business = { rate_limit_message: 'A person will reply soon.' };
+    await t.spend();
+    const beeper = beeperPlatform(t.router);
+    const before = t.episodes.length;
+    await contact(t.router, beeper, 'first', 'cust-c', 'personal');
+    await contact(t.router, beeper, 'second', 'cust-c', 'personal');
+    assert.deepStrictEqual(beeper.sent.filter((m) => m.chatId === 'cust-c').map((m) => m.text), ['A person will reply soon.']);
+    assert.deepStrictEqual(t.episodes.slice(before), [['user:cust-c', 'User: first'], ['user:cust-c', 'User: second']]);
+  });
+
+  it('a cap crossed in the middle of a question makes no further model call', async () => {
+    const { say, provider, ran } = capped();
+    await say('/ask tools:5');
+    assert.strictEqual(provider.calls, 3);
+    assert.strictEqual(ran.length, 2, 'the Gate halted the third tool call');
+  });
+
+  it('a /plan whose spend runs out between steps says why and stops', async () => {
+    const { say, telegram, provider } = capped();
+    // The planner call is not metered; each step is one $1 model call.
+    await say('/plan PLANME a;b;c;d;e');
+    assert.strictEqual(provider.calls, 4);
+    assert.deepStrictEqual(texts(telegram).slice(-2), [OWNER_REPLY, 'Plan stopped at step 4 of 5.']);
+  });
+
+  it('a Beeper-only contact whose question crosses the cap sees no figures', async () => {
+    const escalate = TOOLS.find((t) => t.name === 'escalate');
+    const provider = { generate: async (messages) => ({
+      text: '', usage: { inputTokens: 1, outputTokens: 1 }, costUsd: 3,
+      toolCalls: messages.some((m) => m.role === 'tool') ? [] : [{ id: 'e1', name: 'escalate', arguments: { reason: 'refund' } }],
+    }) };
+    const t = capped({ provider, extraTools: [escalate] });
+    const beeper = { ...mockPlatform(), getAdminChatIds: () => ['bp-self'] };
+    // Beeper only: a router with no Telegram registered.
+    const router = createMessageRouter(env.config, {
+      provider, tools: [escalate], toolsConfig: {}, runtimePlatform: 'linux', governanceFile: GOV, memoryBaseDir: env.memoryBaseDir,
+      indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async () => ({}), promotionSweep: async () => 0 },
+    });
+    router.registerPlatform('beeper', beeper);
+    await contact(router, beeper, 'refund please', 'cust-d');
+    assert.deepStrictEqual(beeper.sent.map((m) => [m.chatId, m.text]), [['cust-d', '[multis] (stopped early — a run limit was reached)']]);
+    assert.ok(!beeper.sent.some((m) => LEAK.test(m.text)));
+    assert.strictEqual(t.telegram.sent.length, 0);
+  });
+
+  it('a Beeper-only owner still gets the halt notice in their own chat', async () => {
+    const t = capped();
+    const beeper = mockPlatform();
+    const router = createMessageRouter(env.config, {
+      provider: scriptedProvider({ costUsd: 1 }), toolsConfig: {},
+      tools: TOOLS.filter((x) => x.name === 'exec').map((x) => ({ ...x, execute: async () => 'ran' })), runtimePlatform: 'linux', governanceFile: GOV, memoryBaseDir: env.memoryBaseDir,
+      indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async () => ({}), promotionSweep: async () => 0 },
+    });
+    router.registerPlatform('beeper', beeper);
+    await router(msg('/ask tools:5', { platform: 'beeper', chatId: 'bp-self', senderId: 'me', isSelf: true, isPersonalChat: true }), beeper);
+    assert.deepStrictEqual(beeper.sent.map((m) => m.chatId), ['bp-self']);
+    assert.match(beeper.sent[0].text, /Stopped — budget\.maxCostUsd/);
+    assert.strictEqual(t.telegram.sent.length, 0);
   });
 });

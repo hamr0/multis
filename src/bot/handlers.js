@@ -55,6 +55,13 @@ function clearAdminPauses() {
   _adminPaused.clear();
 }
 
+// What a contact is told when the bot stops answering them and hands off to a human.
+const HANDOFF_NOTE = "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
+const handoffNote = (config) => config?.business?.rate_limit_message || HANDOFF_NOTE;
+
+// Contacts already handed off because the cost cap is spent. Lifting the cap needs a restart.
+const _spendCapHandedOff = new Set();
+
 /**
  * Notify the owner/admin channels. Mirrors the escalate tool's routing so
  * non-LLM events (e.g. a rate-limit trip) can reach a human. Best-effort.
@@ -544,9 +551,7 @@ function createMessageRouter(config, deps = {}) {
               await rememberEpisode(false, msg.chatId, [{ role: 'user', content: msg.text }]);
             }
             if (verdict.notify) {
-              const note = config.business?.rate_limit_message
-                || "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
-              await platform.send(msg.chatId, note);
+              await platform.send(msg.chatId, handoffNote(config));
               const who = config.chats?.[msg.chatId]?.name || msg.chatId;
               await notifyAdmins(platformRegistry, config,
                 `[Rate limit] ${who} hit the ${verdict.scope} limit — bot paused for this contact; please follow up.`);
@@ -1259,6 +1264,31 @@ function wrapToolThroughCore(adaptedTool, govCtx, { verifyPin, pinConfigured, ce
   };
 }
 
+/**
+ * The reply for a turn that may not run because the cost cap is spent. The owner gets the
+ * returned text. A contact gets no figures: once per chat the hand-off line is sent and a
+ * human is told, then nothing ('' is returned).
+ */
+async function stopForSpendCap(ctx, config, { spentUsd, capUsd }) {
+  const audit = () => logAudit({ action: 'spend_cap', user_id: ctx.senderId, chatId: ctx.chatId });
+  if (ctx.isOwner) {
+    audit();
+    return `Spending limit reached ($${spentUsd.toFixed(2)} spent, limit $${capUsd.toFixed(2)}). To lift it: raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then restart multis.`;
+  }
+  if (_spendCapHandedOff.has(ctx.chatId)) return '';
+  _spendCapHandedOff.add(ctx.chatId);
+  try {
+    await ctx.platform.send(ctx.chatId, handoffNote(config));
+  } catch (err) {
+    console.error(`[spend-cap] hand-off line not sent: ${err.message}`);
+  }
+  const who = config.chats?.[ctx.chatId]?.name || ctx.chatId;
+  await notifyAdmins(ctx.platformRegistry, config,
+    `[Spending limit] ${who} got no answer: the cost cap is spent — please follow up.`);
+  audit();
+  return '';
+}
+
 async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // maxRounds removed in bare-agent 0.10 — round caps live in the bareguard
   // Gate as limits.maxToolRounds, derived from config.llm.max_tool_rounds.
@@ -1270,6 +1300,15 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // One run = one Gate. /plan passes one bundle for all its steps.
   const bundle = opts.bundle || (gov ? await gov.resolve() : {});
   const { policy, onLlmResult, onToolResult, verifyPin, pinConfigured, ceremonyPrompt, denylist } = bundle;
+
+  // A spent cost cap stops chat too: the Gate only halts tool calls, so a text-only answer
+  // would keep spending. Checked once: later model calls only follow tool calls, which the
+  // Gate halts.
+  if (bundle.gate?.budget.check()?.rule === 'budget.maxCostUsd') {
+    bundle.halted = true;
+    ctx.spendCapped = true;
+    return stopForSpendCap(ctx, config, bundle.gate.budget);
+  }
 
   // M9 increment 3 — the LLM door through the one governed core. A tool whose
   // capability can require a ceremony (today: `exec`/run_shell, dynamic severity)
@@ -1520,7 +1559,14 @@ async function routeAsk(msg, platform, config, indexer, provider, question, getM
     // the only thing to say — don't post an empty bubble or record anything here. The
     // turn isn't complete: the dispatcher records (request → outcome) on the PIN reply
     // (M10 §5), so recent.json holds NOTHING about this turn while it's pending.
-    if (!answer) return;
+    if (!answer) {
+      // A contact stopped by the spent cost cap: no turn completes, but what they wrote is kept.
+      if (ctx.spendCapped && mem) {
+        mem.appendToLog('user', question);
+        await rememberEpisodeFor(indexer, memCfg, admin, msg.chatId, [{ role: 'user', content: question }]);
+      }
+      return;
+    }
 
     // Reply prefix. M8 §525: CONTACT-facing replies (business + personal) carry a [Name] bot-disclosure
     // so the other party knows it's the bot, not the owner — an honest human/bot boundary. Owner/natural
@@ -2462,13 +2508,15 @@ async function routePlan(msg, platform, config, provider, goal, toolDeps) {
     const bundle = gov ? await gov.resolve() : undefined;
     for (const [i, step] of steps.entries()) {
       try {
+        const ctx = { senderId: msg.senderId, chatId: msg.chatId, isOwner: admin, runtimePlatform, platform, platformName: msg.platform, config, platformRegistry };
         const answer = await runAgentLoop(provider, [{ role: 'user', content: step.action }], userTools, {
           bundle,
-          ctx: { senderId: msg.senderId, chatId: msg.chatId, isOwner: admin, runtimePlatform, platform, platformName: msg.platform, config, platformRegistry },
+          ctx,
           config,
           gov,
         });
         if (bundle?.halted) {
+          if (ctx.spendCapped) await platform.send(msg.chatId, answer);
           await platform.send(msg.chatId, `Plan stopped at step ${i + 1} of ${steps.length}.`);
           return;
         }
