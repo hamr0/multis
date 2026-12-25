@@ -760,11 +760,12 @@ async function runStart() {
     process.exit(1);
   }
 
-  // Fail before spawning: the daemon runs the same check, but detached its exit is invisible
-  // here ("started" + a PID file for a dead process). Same checkGovernance, same config.
+  // Fail before spawning: the daemon runs the same checks, but detached its exit is invisible
+  // here ("started" + a PID file for a dead process). Same checkGovernance and checkDataStore.
   try {
     const { loadConfig } = require('../src/config');
     await require('../src/governance/gate').checkGovernance(loadConfig());
+    require('../src/context').checkDataStore();
   } catch (err) {
     console.error(`multis not started: ${err.message}`);
     process.exit(1);

@@ -25,6 +25,15 @@ async function main() {
     process.exit(1);
   }
 
+  // Same, for the memory db: litectx would open an unwritable one and lose every write.
+  try {
+    context.checkDataStore();
+  } catch (err) {
+    console.error(err.message);
+    try { logAudit({ action: 'data_store_unwritable', error: err.message }); } catch { /* logs unwritable too */ }
+    process.exit(1);
+  }
+
   console.log(`multis v${require('../package.json').version}`);
   console.log(`Pairing code: ${config.pairing_code}`);
   console.log(`Paired users: ${config.allowed_users.length}`);
