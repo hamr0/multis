@@ -11,7 +11,7 @@ const { rememberWithSupersede } = require('../memory/supersede');
 const { PinManager, hashPin } = require('../security/pin');
 const { RateLimiter } = require('../security/rate-limit');
 const { detectInjection, logInjectionAttempt } = require('../security/injection');
-const { buildToolRegistry, getToolsForUser, loadToolsConfig } = require('../tools/registry');
+const { buildToolRegistry, getToolsForUser, loadToolsConfig, UNATTENDED_TOOLS } = require('../tools/registry');
 const { adaptTools } = require('../tools/adapter');
 const { getPlatform } = require('../tools/platform');
 const { Loop, Retry, CircuitBreaker, HaltError, unitAssembler } = require('bare-agent');
@@ -2256,7 +2256,7 @@ async function deliver(job, platform, texts) {
 /**
  * Factory: centralized tick handler for scheduler jobs.
  * Resolves platform from registry at fire time, not from a closure.
- * Agentic jobs run through runAgentLoop with owner's full toolset.
+ * Agentic jobs run through runAgentLoop with read-only tools (UNATTENDED_TOOLS).
  */
 function createSchedulerTick({ platformRegistry, config, provider, indexer, getMem, memCfg, allTools, toolsConfig, runtimePlatform, maxToolRounds, gov }) {
   const undeliverable = new Set(); // logged once per process
@@ -2291,7 +2291,8 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
     const skipped = [];
     try {
       const admin = true; // agentic jobs always run as owner
-      const userTools = getToolsForUser(allTools || [], admin, toolsConfig);
+      const userTools = getToolsForUser(allTools || [], admin, toolsConfig)
+        .filter((t) => UNATTENDED_TOOLS.has(t.name));
       const mem = getMem ? getMem(job.chatId, { isAdmin: admin }) : null;
       // Agentic jobs run as owner, so recall is scoped to 'admin' (admin ∪ global-KB)
       // — identical to the owner's interactive /ask. recall() is fail-closed and never

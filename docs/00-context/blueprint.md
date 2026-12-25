@@ -1071,10 +1071,10 @@ Three tiers of proactive behavior, from simple to autonomous.
 
 **Tier 1: Agentic Reminders (DONE)**
 
-`/remind` and `/cron` accept `--agent` flag. When a job fires with `agentic: true`, the tick handler runs `runAgentLoop` instead of sending plain text. The agent has the owner's full toolset (search docs, recall memory, exec, etc.) and sends the result to the originating chat.
+`/remind` and `/cron` accept `--agent` flag. When a job fires with `agentic: true`, the tick handler runs `runAgentLoop` instead of sending plain text. The agent is offered only the read-only tools in `UNATTENDED_TOOLS` (`src/tools/registry.js`: search_docs, recall_memory, read_file, grep_files, find_files, system_info) and sends the result to the originating chat.
 
 - Jobs store `chatId`, `platformName` and `agentic` inside the Scheduler's `action` field (`unpackJob` flattens it) — resolved at fire time, not from closure
-- No PIN can be collected during a job, so a destructive command is never run, PIN set or not (`ctx.unattended` in `runGovernedAction`); the owner gets one fixed notice per run and `audit.log` gets a `skipped-needs-pin` / `skipped-no-pin` line. Catastrophic commands are always blocked
+- A new tool is excluded from jobs until someone adds it to that list, so a job has no shell. Second lock: no PIN can be collected during a job, so `runGovernedAction` (`ctx.unattended`) would still skip a destructive command, notify the owner once per run and log `skipped-needs-pin` / `skipped-no-pin`
 - Agentic jobs always run as owner (only owner can create them)
 - Memory/RAG context loaded for the job's chatId at fire time
 - Max 5 tool rounds per run (configurable via `config.llm.max_tool_rounds`); a `/plan` is one run across its steps. Each run has its own Gate, so a halted run does not affect the next

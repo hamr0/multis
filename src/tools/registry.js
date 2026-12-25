@@ -96,6 +96,18 @@ const FORCE_OWNER_ONLY = new Set([
   'brightness',
 ]);
 
+// The only tools an `--agent` job is offered: nobody watches it, and text in a document
+// can steer the model, so it gets tools that read and nothing that changes the machine or
+// sends data out. An allowlist: a new tool stays out until someone adds it here.
+const UNATTENDED_TOOLS = new Set([
+  'search_docs',
+  'recall_memory',
+  'read_file',
+  'grep_files',
+  'find_files',
+  'system_info',
+]);
+
 // Default owner_only settings (used when tools.json doesn't specify)
 const DEFAULT_OWNER_ONLY = {
   exec: true,
@@ -122,5 +134,6 @@ module.exports = {
   buildToolRegistry,
   getToolsForUser,
   DEFAULT_OWNER_ONLY,
-  FORCE_OWNER_ONLY
+  FORCE_OWNER_ONLY,
+  UNATTENDED_TOOLS
 };

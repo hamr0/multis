@@ -708,17 +708,17 @@ A one-time reminder that can't be sent is retried after 1, 5 and 15 minutes, the
 
 ### AI-Powered Jobs
 
-Add `--agent` to any reminder or cron job to run the full AI agent instead of just sending text. The agent can use tools (search docs, recall memory, run commands, etc.) and sends the result to your chat.
+Add `--agent` to any reminder or cron job to run the full AI agent instead of just sending text. The agent can use read-only tools (see below) and sends the result to your chat.
 
 ```
 /remind 2h summarize today's messages --agent
 /cron 0 9 * * 1-5 morning briefing --agent
-/remind 1h check if backup completed --agent
+/remind 1h check there is a new backup file in ~/backups --agent
 ```
 
 Without `--agent`, jobs send the action text as a plain reminder (backward-compatible).
 
-An `--agent` job runs with nobody there to type a PIN, so a risky command (one that would need your PIN) is never run, whether or not a PIN is set. multis tells you once per job run that it skipped one: run it yourself with `/exec`, or, if no PIN is set, run `multis init` to set one. Harmless commands still run.
+An `--agent` job runs with nobody watching it, and text in a document could steer the model, so it gets only tools that read: search documents, recall memory, read a file, search inside files, find files, and system info. It cannot run shell commands (not even harmless ones), open links, change Wi-Fi, clipboard, volume or brightness, show notifications, take screenshots, send files, save notes or escalate. For any of those, ask with `/ask` or run `/exec` yourself.
 
 Jobs created before this version have no chat to deliver to. They still show in `/jobs`; remove them with `/cancel <job-id>` and create them again.
 

