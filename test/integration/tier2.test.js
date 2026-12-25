@@ -272,7 +272,7 @@ describe('createSchedulerTick', () => {
     assert.match(platform.sent[0].text, /Agent response/);
   });
 
-  it('falls back to first platform when platformName not found', async () => {
+  it('does not send through another platform when platformName is not registered', async () => {
     const platform = mockPlatform();
     const registry = new Map([['beeper', platform]]);
 
@@ -289,9 +289,9 @@ describe('createSchedulerTick', () => {
       maxToolRounds: 5
     });
 
-    await tick({ id: 'j4', action: 'hello', agentic: false, chatId: 'chat1', platformName: 'telegram' });
-    assert.strictEqual(platform.sent.length, 1);
-    assert.match(platform.sent[0].text, /Reminder: hello/);
+    // recurring: logged only, so nothing is written to a jobs file
+    await tick({ id: 'j4', type: 'recurring', action: 'hello', agentic: false, chatId: 'chat1', platformName: 'telegram' });
+    assert.strictEqual(platform.sent.length, 0);
   });
 
   it('catches agent loop errors and sends to chat', async () => {

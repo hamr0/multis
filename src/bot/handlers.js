@@ -2215,6 +2215,48 @@ async function routeAgents(msg, platform, agentRegistry) {
 // Scheduler commands: /remind, /cron, /jobs, /cancel
 // ---------------------------------------------------------------------------
 
+// Spacing of re-sends after a one-time job's message could not be delivered; then hourly.
+const RETRY_AFTER = ['1m', '5m', '15m'];
+const GIVE_UP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Keep a one-time job for a later try: with `unsent`, only those texts are sent
+ * then; without it, the job has not run yet and will run as saved. Never throws.
+ */
+function retryLater(job, unsent) {
+  const failedAt = job.failedAt || new Date().toISOString();
+  if (Date.now() - Date.parse(failedAt) >= GIVE_UP_MS) {
+    console.error(`[scheduler] Job ${job.id}: giving up, not delivered 24h after the first failure.`);
+    logAudit({ action: 'delivery_gave_up', jobId: job.id, platform: job.platformName });
+    return;
+  }
+  const { action, agentic, chatId, platformName } = job;
+  const tries = job.tries || 0;
+  try {
+    getScheduler().add({
+      type: 'once',
+      schedule: RETRY_AFTER[tries] || '1h',
+      action: { action, agentic, chatId, platformName, unsent, failedAt, tries: tries + 1 },
+    });
+  } catch (err) {
+    console.error(`[scheduler] Job ${job.id}: could not be saved for a retry: ${err.message}`);
+  }
+}
+
+/** Every scheduler send goes through here. Never throws. */
+async function deliver(job, platform, texts) {
+  for (let i = 0; i < texts.length; i++) {
+    try {
+      await platform.send(job.chatId, texts[i]);
+    } catch (err) {
+      console.error(`[scheduler] Job ${job.id}: send failed: ${err.message}`);
+      // A recurring job is not queued: its next run comes anyway.
+      if (job.type !== 'recurring') retryLater(job, texts.slice(i));
+      return;
+    }
+  }
+}
+
 /**
  * Factory: centralized tick handler for scheduler jobs.
  * Resolves platform from registry at fire time, not from a closure.
@@ -2232,23 +2274,23 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
       return;
     }
 
-    const platform = platformRegistry.get(job.platformName) || platformRegistry.values().next().value;
+    // No fallback to another platform: the chat id means nothing there.
+    const platform = platformRegistry.get(job.platformName);
     if (!platform) {
       console.error(`[scheduler] No platform for job ${job.id} (${job.platformName})`);
+      if (job.type !== 'recurring') retryLater(job, job.unsent);
       return;
     }
 
-    if (!job.agentic) {
-      await platform.send(job.chatId, `Reminder: ${job.action}`);
-      return;
-    }
+    // Already ran; only the send failed. Never run the agent or its tools again.
+    if (job.unsent) return deliver(job, platform, job.unsent);
+
+    if (!job.agentic) return deliver(job, platform, [`Reminder: ${job.action}`]);
 
     // Agentic path — run full agent loop as owner
-    if (!provider) {
-      await platform.send(job.chatId, `Job [${job.id}] failed: LLM not configured.`);
-      return;
-    }
+    if (!provider) return deliver(job, platform, [`Job [${job.id}] failed: LLM not configured.`]);
 
+    const out = [];
     // Tool calls the governed core skipped for want of a PIN. One notice per run.
     const skipped = [];
     try {
@@ -2269,20 +2311,21 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
         config,
         gov,
       });
-      if (answer) await platform.send(job.chatId, answer); // '' = the halt notice said it
+      if (answer) out.push(answer); // '' = the halt notice said it
       logAudit({ action: 'agentic_tick', jobId: job.id, jobAction: job.action });
     } catch (err) {
-      await platform.send(job.chatId, `Job [${job.id}] failed: ${err.message}`);
+      out.push(`Job [${job.id}] failed: ${err.message}`);
       console.error(`[scheduler] Agentic job ${job.id} error: ${err.message}`);
     }
 
     // Fixed text, not the model's: it must reach the owner even if the model says nothing.
     // The command itself stays out of chat (it can carry secrets); audit.log has it.
     if (skipped.length) {
-      await platform.send(job.chatId, skipped[0].noPin
+      out.push(skipped[0].noPin
         ? `⚠️ Job [${job.id}]: a risky command was skipped because no PIN is set. Run \`multis init\` to set one.`
         : `⚠️ Job [${job.id}]: a command was skipped because it needs your PIN, which a scheduled job can't ask for. Run it yourself with /exec.`);
     }
+    await deliver(job, platform, out);
   };
 }
 

@@ -21,8 +21,9 @@ function getScheduler(onTick) {
       interval: 60000,
       onError: (err, job) => console.error(`[scheduler] Job ${job.id} error: ${err.message}`),
     });
-    if (onTick) _scheduler.start((job) => onTick(unpackJob(job)));
   }
+  // Outside the block: a /jobs before initScheduler creates it unstarted. start() is idempotent.
+  if (onTick) _scheduler.start((job) => onTick(unpackJob(job)));
   return _scheduler;
 }
 
@@ -75,7 +76,8 @@ function formatJob(job) {
   const agent = job.agentic ? ' [agent]' : '';
   // bare-agent marks a recurring job 'failed' when it cannot be rescheduled.
   const failed = job.status === 'failed' ? ` [failed: will not run again, remove with /cancel ${job.id}]` : '';
-  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}${failed}`;
+  const waiting = !job.failedAt ? '' : job.unsent ? ' [waiting to be re-sent]' : ' [not run yet, will retry]';
+  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}${failed}${waiting}`;
 }
 
 module.exports = { getScheduler, unpackJob, parseRemind, parseCron, formatJob };

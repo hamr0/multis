@@ -90,9 +90,6 @@ async function main() {
     process.exit(1);
   }
 
-  // Initialize scheduler after platforms registered (centralized tick handler)
-  handler.initScheduler();
-
   logAudit({ action: 'bot_start', platforms: platforms.map(p => p.name), paired_users: config.allowed_users.length });
 
   for (const p of platforms) {
@@ -103,6 +100,9 @@ async function main() {
   }
 
   console.log(`Running on: ${platforms.map(p => p.name).join(', ')}`);
+
+  // After start(): the first tick runs at once, and overdue jobs need a connected platform.
+  handler.initScheduler();
 
   // Write PID file for daemon management
   const pidDir = path.dirname(PATHS.pid());

@@ -9,6 +9,7 @@ const { describe, it, afterEach, mock } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { createTestEnv, mockPlatform, mockLLM, mockToolProvider, msg } = require('../helpers/setup');
 const { PinManager, hashPin } = require('../../src/security/pin');
 const { PendingRegistry } = require('../../src/bot/pending');
@@ -46,7 +47,7 @@ function boot(env, deps = {}) {
     runtimePlatform: 'linux', memoryBaseDir: env.memoryBaseDir, fileless: true, ...deps,
   });
   router.registerPlatform('telegram', telegram);
-  router.registerPlatform('beeper', beeper);
+  if (!deps.noBeeper) router.registerPlatform('beeper', beeper);
   router.initScheduler();
   const say = (text, overrides) => router(msg(text, overrides), overrides?.platform === 'beeper' ? beeper : telegram);
   return { env, router, telegram, beeper, say, scheduler };
@@ -210,6 +211,212 @@ describe('/jobs and /cancel', () => {
   });
 });
 
+/** Make `platform` refuse every send while `net.down`, recording when it was tried. */
+function flaky(platform) {
+  const net = { down: true, tried: [] };
+  const send = platform.send;
+  platform.send = async (chatId, text) => {
+    if (net.down) { net.tried.push(Date.now()); throw new Error('getaddrinfo ENOTFOUND'); }
+    return send(chatId, text);
+  };
+  return net;
+}
+const saved = () => active.scheduler.getScheduler().list();
+const waiting = () => saved().filter((j) => j.status === 'active');
+const quiet = () => {
+  const errors = [];
+  mock.method(console, 'error', (...a) => errors.push(a.join(' ')));
+  return errors;
+};
+const minutes = async (n) => { for (let i = 0; i < n; i++) await advance(MINUTE); };
+
+describe('a message that cannot be sent', () => {
+  it('keeps a one-time reminder, shows it in /jobs and delivers it once', async () => {
+    quiet();
+    const { say, telegram } = start();
+    await say('/remind 1m call mum');
+    const net = flaky(telegram);
+    await advance(MINUTE);
+    assert.strictEqual(net.tried.length, 1, 'the retry added during the tick must not run in the same tick');
+    assert.strictEqual(waiting().length, 1, JSON.stringify(saved()));
+
+    net.down = false;
+    await say('/jobs');
+    assert.strictEqual(last(telegram), 'Active jobs:\n[2] one-shot | 1m | call mum [waiting to be re-sent]');
+    await minutes(5);
+    assert.strictEqual(count(telegram, /^Reminder: call mum$/), 1);
+    assert.strictEqual(waiting().length, 0);
+  });
+
+  it('retries after 1m, 5m, 15m, then hourly, and gives up after 24h', async () => {
+    const errors = quiet();
+    const { say, telegram } = start();
+    await say('/remind 1m private words');
+    const net = flaky(telegram);
+    for (let i = 0; i < 400; i++) await advance(5 * MINUTE);
+    const gaps = net.tried.slice(1).map((t, i) => Math.round((t - net.tried[i]) / (5 * MINUTE)) * 5);
+    // 5m steps: the 1m and 5m gaps both show as one step.
+    assert.deepStrictEqual(gaps.slice(0, 5), [5, 5, 15, 60, 60], gaps.join(','));
+    const span = net.tried.at(-1) - net.tried[0];
+    assert.ok(span >= 24 * 60 * MINUTE && span <= 26 * 60 * MINUTE, `gave up after ${span / MINUTE}m`);
+    assert.strictEqual(waiting().length, 0);
+    assert.strictEqual(errors.filter((e) => /giving up/i.test(e)).length, 1, errors.join('\n'));
+    const audit = readAuditLogs().filter((e) => e.action === 'delivery_gave_up');
+    assert.strictEqual(audit.length, 1);
+    assert.doesNotMatch(JSON.stringify(audit), /private words/);
+  });
+
+  it('/cancel removes a waiting message', async () => {
+    quiet();
+    const { say, telegram } = start();
+    await say('/remind 1m nag');
+    const net = flaky(telegram);
+    await advance(MINUTE);
+    net.down = false;
+    await say('/cancel 2');
+    assert.strictEqual(last(telegram), 'Job 2 cancelled.');
+    await minutes(10);
+    assert.strictEqual(count(telegram, /^Reminder: nag$/), 0);
+  });
+
+  it('re-sends an agent answer after a restart without running the agent again', async () => {
+    quiet();
+    const provider = mockLLM('agent answer');
+    const { say, telegram } = start({ provider });
+    await say('/remind 1m report --agent');
+    flaky(telegram);
+    await advance(MINUTE);
+    assert.strictEqual(provider.calls.length, 1);
+
+    const after = restart({ provider });
+    await minutes(5);
+    assert.deepStrictEqual(texts(after.telegram), ['agent answer']);
+    assert.strictEqual(provider.calls.length, 1);
+  });
+
+  it('re-sends the "Job failed" notice of a one-time agent job', async () => {
+    quiet();
+    let runs = 0;
+    const provider = { generate: async () => { runs++; throw new Error('LLM down'); } };
+    const { say, telegram } = start({ provider });
+    await say('/remind 1m report --agent');
+    const net = flaky(telegram);
+    await advance(MINUTE);
+    const before = runs;
+    net.down = false;
+    await minutes(5);
+    assert.strictEqual(count(telegram, /^Job \[1\] failed: .*LLM down/), 1, texts(telegram).join(' | '));
+    assert.strictEqual(runs, before);
+  });
+
+  it('logs a failed recurring send, queues nothing and keeps the schedule', async () => {
+    const errors = quiet();
+    const { say, telegram } = start();
+    await say('/cron * * * * * water');
+    const net = flaky(telegram);
+    await minutes(3);
+    assert.ok(net.tried.length >= 2, String(net.tried.length));
+    assert.strictEqual(saved().length, 1);
+    assert.strictEqual(saved()[0].status, 'active');
+    assert.ok(errors.some((e) => /job 1\b/i.test(e)), errors.join('\n'));
+    net.down = false;
+    await advance(MINUTE);
+    assert.ok(count(telegram, /^Reminder: water$/) >= 1);
+  });
+
+  it('never uses another platform: a one-time agent job waits for its own, then runs once', async () => {
+    quiet();
+    const provider = mockLLM('agent answer');
+    const { say } = start({ provider });
+    await say('/remind 1m report --agent', BEEPER);
+    const without = restart({ provider, noBeeper: true });
+    await minutes(3);
+    assert.strictEqual(without.telegram.sent.length + without.beeper.sent.length, 0);
+    assert.strictEqual(provider.calls.length, 0);
+    await without.say('/jobs');
+    assert.match(last(without.telegram), /report \[agent\] \[not run yet, will retry\]/);
+
+    const back = restart({ provider });
+    await minutes(20);
+    assert.deepStrictEqual(back.beeper.sent, [{ chatId: 'bp-self', text: 'agent answer' }]);
+    assert.strictEqual(provider.calls.length, 1);
+  });
+
+  it('never uses another platform for a recurring job', async () => {
+    const errors = quiet();
+    const { say } = start();
+    await say('/cron * * * * * water', BEEPER);
+    const without = restart({ noBeeper: true });
+    await minutes(3);
+    assert.strictEqual(without.telegram.sent.length, 0);
+    assert.strictEqual(saved().length, 1);
+    assert.ok(errors.some((e) => /no platform/i.test(e)), errors.join('\n'));
+  });
+
+  it('a /jobs that arrives before initScheduler does not stop the scheduler starting', async () => {
+    mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+    const env = createTestEnv({ allowed_users: ['user1'], owner_id: 'user1' });
+    const { handlers, scheduler } = freshModules();
+    const telegram = mockPlatform();
+    const router = handlers.createMessageRouter(env.config, {
+      provider: mockLLM(), indexer: stubIndexer(), toolsConfig: {}, tools: [],
+      runtimePlatform: 'linux', memoryBaseDir: env.memoryBaseDir, fileless: true,
+    });
+    router.registerPlatform('telegram', telegram);
+    active = { env, scheduler, telegram };
+    await router(msg('/remind 1m early'), telegram);
+    router.initScheduler();
+    await advance(MINUTE);
+    assert.strictEqual(count(telegram, /^Reminder: early$/), 1);
+  });
+
+  it('the daemon delivers an overdue Beeper reminder at startup', () => {
+    const env = createTestEnv();
+    active = null;
+    try {
+      const home = path.join(env.tmpDir, '.multis');
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+        allowed_users: [], pairing_code: 'TEST42', llm: { provider: 'mock' },
+        platforms: { telegram: { enabled: false }, beeper: { enabled: true } },
+        memory: { semantic: false },
+      }));
+      fs.writeFileSync(jobsFile(env), JSON.stringify([{
+        id: 1, type: 'once', schedule: '1m', status: 'active',
+        action: { action: 'overdue', chatId: 'bp-self', platformName: 'beeper' },
+        nextRun: new Date(Date.now() - 1000).toISOString(), createdAt: new Date().toISOString(),
+      }]));
+      // A Beeper stand-in that, like the real one, cannot send before start().
+      const out = path.join(env.tmpDir, 'sent.txt');
+      const preload = path.join(env.tmpDir, 'fake-beeper.js');
+      const target = require.resolve('../../src/platforms/beeper');
+      fs.writeFileSync(preload, `
+        const fs = require('fs');
+        class BeeperPlatform {
+          constructor() { this.name = 'beeper'; }
+          onMessage() {}
+          async start() { await new Promise((r) => setTimeout(r, 100)); this.ready = true; return true; }
+          async send(chatId, text) {
+            if (!this.ready) throw new Error('not started');
+            fs.appendFileSync(${JSON.stringify(out)}, text);
+          }
+          async stop() {}
+        }
+        require.cache[${JSON.stringify(target)}] = { id: ${JSON.stringify(target)}, filename: ${JSON.stringify(target)}, loaded: true, exports: { BeeperPlatform } };
+        setTimeout(() => process.exit(0), 4000);
+      `);
+      const r = spawnSync('node', ['--require', preload, 'src/index.js'], {
+        cwd: path.join(__dirname, '..', '..'), encoding: 'utf8', timeout: 30_000,
+        env: { ...process.env, MULTIS_HOME: home },
+      });
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.ok(fs.existsSync(out), `nothing was sent\n${r.stdout}\n${r.stderr}`);
+      assert.strictEqual(fs.readFileSync(out, 'utf8'), 'Reminder: overdue');
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
 describe('tool-round limit', () => {
   it('every run of a recurring agent job gets the full limit', async () => {
     const ran = [];
@@ -321,6 +528,23 @@ describe('--agent job security', () => {
     const lines = governed();
     assert.strictEqual(lines.filter((l) => l.startsWith('skipped-no-pin ')).length, 2, lines.join('\n'));
     assert.ok(lines.some((l) => l.startsWith('blocked [catastrophic]')), lines.join('\n'));
+  });
+
+  it('re-sends the answer and the skipped-command notice without running the tools again', async () => {
+    mock.method(console, 'error', () => {});
+    const { say, telegram, ran, provider } = secured([call('a', 'echo once'), call('b', 'rm /tmp/victim-one'), { text: 'done' }]);
+    await say('/remind 1m tidy up --agent');
+    const before = telegram.sent.length;
+    const send = telegram.send;
+    telegram.send = async () => { throw new Error('offline'); };
+    await advance(MINUTE);
+    const calls = provider.calls.length;
+    telegram.send = send;
+    await advance(MINUTE);
+    await advance(MINUTE);
+    assert.deepStrictEqual(texts(telegram).slice(before), ['done', NEEDS_PIN_NOTICE]);
+    assert.deepStrictEqual(ran, ['echo once']);
+    assert.strictEqual(provider.calls.length, calls);
   });
 
   it('audits a call skipped for want of the PIN', async () => {
