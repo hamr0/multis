@@ -182,6 +182,25 @@ describe('/jobs and /cancel', () => {
     assert.strictEqual(active.scheduler.getScheduler().list().length, 2);
   });
 
+  it('/jobs marks a job that can no longer be rescheduled as failed, and /cancel removes it', async () => {
+    const { env } = start();
+    active.scheduler.getScheduler().stop();
+    fs.writeFileSync(jobsFile(env), JSON.stringify([{
+      id: 1, type: 'recurring', schedule: 'a b c d e', status: 'active',
+      action: { action: 'broken', chatId: 'chat1', platformName: 'telegram' },
+      nextRun: new Date(Date.now() - 1000).toISOString(), createdAt: new Date().toISOString(),
+    }]));
+    mock.method(console, 'error', () => {});
+    const { say, telegram } = restart();
+    await advance(MINUTE);
+    assert.strictEqual(active.scheduler.getScheduler().list()[0].status, 'failed');
+    await say('/jobs');
+    assert.strictEqual(last(telegram), 'Active jobs:\n[1] recurring | a b c d e | broken [failed: will not run again, remove with /cancel 1]');
+    await say('/cancel 1');
+    assert.strictEqual(last(telegram), 'Job 1 cancelled.');
+    assert.deepStrictEqual(active.scheduler.getScheduler().list(), []);
+  });
+
   it('/cancel on a finished job says not found', async () => {
     const { say, telegram } = start();
     await say('/remind 1m done soon');

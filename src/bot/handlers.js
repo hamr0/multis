@@ -2332,7 +2332,7 @@ async function routeJobs(msg, platform, config) {
     await platform.send(msg.chatId, 'Owner only command.');
     return;
   }
-  const jobs = getScheduler().list().filter((j) => j.status === 'active').map(unpackJob);
+  const jobs = getScheduler().list().filter((j) => j.status !== 'done').map(unpackJob);
   if (jobs.length === 0) {
     await platform.send(msg.chatId, 'No active jobs.');
     return;
@@ -2353,7 +2353,7 @@ async function routeCancel(msg, platform, config, jobId) {
   const scheduler = getScheduler();
   // Digits only: Number() alone would also take "0x2", "2e0" and "".
   const id = jobId.trim();
-  const job = /^\d+$/.test(id) && scheduler.list().find((j) => j.status === 'active' && j.id === Number(id));
+  const job = /^\d+$/.test(id) && scheduler.list().find((j) => j.status !== 'done' && j.id === Number(id));
   if (job) {
     scheduler.remove(job.id);
     await platform.send(msg.chatId, `Job ${jobId} cancelled.`);

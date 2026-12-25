@@ -73,7 +73,9 @@ function parseCron(args) {
 function formatJob(job) {
   const type = job.type === 'recurring' ? 'recurring' : 'one-shot';
   const agent = job.agentic ? ' [agent]' : '';
-  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}`;
+  // bare-agent marks a recurring job 'failed' when it cannot be rescheduled.
+  const failed = job.status === 'failed' ? ` [failed: will not run again, remove with /cancel ${job.id}]` : '';
+  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}${failed}`;
 }
 
 module.exports = { getScheduler, unpackJob, parseRemind, parseCron, formatJob };

@@ -702,7 +702,7 @@ The rate limit above caps how many *replies* a contact gets; a separate **write 
 /cancel 2            # Cancel job 2 (the number shown by /jobs)
 ```
 
-Jobs persist to disk and survive restarts.
+Jobs persist to disk and survive restarts. If a recurring job can no longer be scheduled, `/jobs` marks it as failed; it will not run again, so remove it with `/cancel <job-id>`.
 
 ### AI-Powered Jobs
 
