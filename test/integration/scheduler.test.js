@@ -14,6 +14,7 @@ const { createTestEnv, mockPlatform, mockLLM, mockToolProvider, msg } = require(
 const { PinManager, hashPin } = require('../../src/security/pin');
 const { PendingRegistry } = require('../../src/bot/pending');
 const { TOOLS } = require('../../src/tools/definitions');
+const { TelegramPlatform } = require('../../src/platforms/telegram');
 const { readAuditLogs } = require('../../src/governance/audit');
 
 const HANDLERS = require.resolve('../../src/bot/handlers');
@@ -556,6 +557,25 @@ describe('--agent job security', () => {
     assert.deepStrictEqual(texts(telegram).slice(before), ['done', NEEDS_PIN_NOTICE]);
     assert.deepStrictEqual(ran, ['echo once']);
     assert.strictEqual(provider.calls.length, calls);
+  });
+
+  it('a long answer reaches Telegram in pieces, then the notice; nothing is queued for retry', async () => {
+    const answer = `${'line of the report\n'.repeat(300)}end`;
+    const { say, router } = secured([call('a', 'rm /tmp/victim-one'), { text: answer }]);
+    await say('/remind 1m tidy up --agent');
+    const real = new TelegramPlatform({ telegram_bot_token: '1:test' });
+    const sent = [];
+    real.bot.telegram.sendMessage = async (chatId, text) => {
+      if (text.length > 4096) throw new Error('400: Bad Request: message is too long');
+      sent.push(text);
+    };
+    router.registerPlatform('telegram', real);
+    await advance(MINUTE);
+
+    assert.strictEqual(sent.length, 3, sent.map((t) => t.length).join(','));
+    assert.strictEqual(sent.slice(0, 2).join('\n'), answer);
+    assert.strictEqual(sent[2], NEEDS_PIN_NOTICE);
+    assert.strictEqual(waiting().length, 0, JSON.stringify(saved()));
   });
 
   it('audits a call skipped for want of the PIN', async () => {
