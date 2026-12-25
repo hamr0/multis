@@ -11,6 +11,9 @@
  * ctx has: { senderId, chatId, isOwner, platform (runtime), indexer, memoryManager }
  */
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { execCommand, execArgv, readFile } = require('../skills/executor');
 const { rememberWithSupersede } = require('../memory/supersede');
 
@@ -394,13 +397,12 @@ const TOOLS = [
     platforms: ['linux', 'macos'],
     input_schema: {
       type: 'object',
-      properties: {
-        output: { type: 'string', description: 'Output file path (default: /tmp/screenshot.png)' }
-      },
+      properties: {},
       required: []
     },
-    execute: async ({ output }, ctx) => {
-      const file = output || '/tmp/screenshot.png';
+    execute: async (_input, ctx) => {
+      // No caller-chosen path: this tool needs no PIN, so it must not overwrite anything.
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'multis-screenshot-')), 'screenshot.png');
       const cmd = ctx.runtimePlatform === 'linux'
         ? `gnome-screenshot -f ${shq(file)} 2>/dev/null || grim ${shq(file)}`
         : `screencapture ${shq(file)}`;
