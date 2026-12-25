@@ -2259,6 +2259,8 @@ async function routeAgents(msg, platform, agentRegistry) {
 // Spacing of re-sends after a one-time job's message could not be delivered; then hourly.
 const RETRY_AFTER = ['1m', '5m', '15m'];
 const GIVE_UP_MS = 24 * 60 * 60 * 1000;
+// A sleeping or switched-off machine spends the 24h without trying, so count attempts too.
+const GIVE_UP_ATTEMPTS = 5;
 
 /**
  * Keep a one-time job for a later try: with `unsent`, only those texts are sent
@@ -2268,7 +2270,8 @@ function retryLater(job, unsent) {
   // A recurring job is not queued: its next run comes anyway.
   if (job.type === 'recurring') return;
   const failedAt = job.failedAt || new Date().toISOString();
-  if (Date.now() - Date.parse(failedAt) >= GIVE_UP_MS) {
+  // `tries` counts the retries queued so far, so this failure was attempt number tries + 1.
+  if (Date.now() - Date.parse(failedAt) >= GIVE_UP_MS && (job.tries || 0) + 1 >= GIVE_UP_ATTEMPTS) {
     console.error(`[scheduler] Job ${job.id}: giving up, not delivered 24h after the first failure.`);
     logAudit({ action: 'delivery_gave_up', jobId: job.id, platform: job.platformName });
     return;

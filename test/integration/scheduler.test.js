@@ -268,6 +268,25 @@ describe('a message that cannot be sent', () => {
     assert.doesNotMatch(JSON.stringify(audit), /private words/);
   });
 
+  it('a long sleep does not use up the 24h: it gives up only after 5 attempts too', async () => {
+    const errors = quiet();
+    const { say, telegram } = start();
+    await say('/remind 1m pay rent');
+    const net = flaky(telegram);
+    await advance(MINUTE);
+    mock.timers.setTime(Date.now() + 30 * 60 * MINUTE); // asleep; the network is still down at wake
+    await advance(MINUTE);
+    assert.strictEqual(net.tried.length, 2);
+    assert.strictEqual(waiting().length, 1, 'dropped after two attempts');
+    await minutes(25); // the 5m and 15m retries
+    assert.strictEqual(net.tried.length, 4);
+    assert.strictEqual(waiting().length, 1, 'dropped after four attempts');
+    await minutes(61);
+    assert.strictEqual(net.tried.length, 5);
+    assert.strictEqual(waiting().length, 0);
+    assert.strictEqual(errors.filter((e) => /giving up/i.test(e)).length, 1, errors.join('\n'));
+  });
+
   it('/cancel removes a waiting message', async () => {
     quiet();
     const { say, telegram } = start();

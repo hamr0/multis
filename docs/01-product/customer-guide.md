@@ -704,7 +704,7 @@ The rate limit above caps how many *replies* a contact gets; a separate **write 
 
 Jobs persist to disk and survive restarts. If a recurring job can no longer be scheduled, `/jobs` marks it as failed; it will not run again, so remove it with `/cancel <job-id>`.
 
-A one-time reminder that can't be sent is retried after 1, 5 and 15 minutes, then hourly, for 24 hours after the first failure. `/jobs` shows it as waiting, under a new number after each try. Repeating jobs are not retried; they wait for their next turn.
+A one-time reminder that can't be sent is retried after 1, 5 and 15 minutes, then hourly. It is given up only when 24 hours have passed since the first failure and it has been tried at least 5 times, so time your computer spends asleep does not drop it. `/jobs` shows it as waiting, under a new number after each try. Repeating jobs are not retried; they wait for their next turn.
 
 ### AI-Powered Jobs
 
