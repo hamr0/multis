@@ -633,8 +633,12 @@ describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no 
             && /literal command prefix/.test(err.message), `${key} ${JSON.stringify(bad)}`);
       }
     }
-    for (const ok of ['git status', 'ls -la', 'npm run', 'node', './script.sh', '/usr/bin/env', 'g++', 'python3.12']) {
-      assert.doesNotThrow(() => buildGateConfig({ governance: { commands: { allowlist: [ok], denylist: [] } } }), ok);
+    // The second row sits close to what is rejected: dots, "+", "~", "-", "_", "=".
+    for (const ok of ['git status', 'ls -la', 'npm run', 'node', './script.sh', '/usr/bin/env', 'g++', 'python3.12',
+      'clang++', '../script.sh', '~/bin/run.sh', 'a.out', 'x86_64-linux-gnu-gcc', 'make CC=gcc']) {
+      for (const key of ['allowlist', 'denylist']) {
+        assert.doesNotThrow(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [ok] } } }), `${key} ${ok}`);
+      }
     }
   });
 

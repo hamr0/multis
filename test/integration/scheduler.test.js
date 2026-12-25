@@ -254,10 +254,10 @@ describe('a message that cannot be sent', () => {
     const { say, telegram } = start();
     await say('/remind 1m private words');
     const net = flaky(telegram);
-    for (let i = 0; i < 400; i++) await advance(5 * MINUTE);
-    const gaps = net.tried.slice(1).map((t, i) => Math.round((t - net.tried[i]) / (5 * MINUTE)) * 5);
-    // 5m steps: the 1m and 5m gaps both show as one step.
-    assert.deepStrictEqual(gaps.slice(0, 5), [5, 5, 15, 60, 60], gaps.join(','));
+    await minutes(150); // fine steps while the gaps are being measured
+    for (let i = 0; i < 300; i++) await advance(5 * MINUTE);
+    const gaps = net.tried.slice(1).map((t, i) => Math.round((t - net.tried[i]) / MINUTE));
+    assert.deepStrictEqual(gaps.slice(0, 5), [1, 5, 15, 60, 60], gaps.join(','));
     const span = net.tried.at(-1) - net.tried[0];
     assert.ok(span >= 24 * 60 * MINUTE && span <= 26 * 60 * MINUTE, `gave up after ${span / MINUTE}m`);
     assert.strictEqual(waiting().length, 0);
@@ -403,7 +403,8 @@ describe('a message that cannot be sent', () => {
           async stop() {}
         }
         require.cache[${JSON.stringify(target)}] = { id: ${JSON.stringify(target)}, filename: ${JSON.stringify(target)}, loaded: true, exports: { BeeperPlatform } };
-        setTimeout(() => process.exit(0), 4000);
+        const deadline = Date.now() + 20000;
+        setInterval(() => { if (fs.existsSync(${JSON.stringify(out)}) || Date.now() > deadline) process.exit(0); }, 50);
       `);
       const r = spawnSync('node', ['--require', preload, 'src/index.js'], {
         cwd: path.join(__dirname, '..', '..'), encoding: 'utf8', timeout: 30_000,
@@ -576,6 +577,24 @@ describe('--agent job security', () => {
     assert.strictEqual(sent.slice(0, 2).join('\n'), answer);
     assert.strictEqual(sent[2], NEEDS_PIN_NOTICE);
     assert.strictEqual(waiting().length, 0, JSON.stringify(saved()));
+  });
+
+  it('after a partial delivery, re-sends only what did not arrive', async () => {
+    mock.method(console, 'error', () => {});
+    const { say, telegram } = secured([call('a', 'rm /tmp/victim-one'), { text: 'done' }]);
+    await say('/remind 1m tidy up --agent');
+    const before = telegram.sent.length;
+    const send = telegram.send;
+    telegram.send = async (chatId, text) => {
+      if (text === NEEDS_PIN_NOTICE) throw new Error('offline');
+      return send(chatId, text);
+    };
+    await advance(MINUTE);
+    assert.deepStrictEqual(texts(telegram).slice(before), ['done']);
+    telegram.send = send;
+    await advance(MINUTE);
+    await advance(MINUTE);
+    assert.deepStrictEqual(texts(telegram).slice(before), ['done', NEEDS_PIN_NOTICE]);
   });
 
   it('audits a call skipped for want of the PIN', async () => {

@@ -1,6 +1,5 @@
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const { logAudit } = require('../governance/audit');
 const { addAllowedUser, isOwner, saveConfig, backupConfig, updateChatMeta, getMultisDir, PATHS, defaultModeForRole, allowedModesForRole, roleLabel } = require('../config');
 const { listSkills } = require('../skills/executor');
@@ -113,11 +112,7 @@ function createGovernanceCarrier(config, opts = {}) {
     const ceremonyPrompt = createCeremonyPrompt({ platformRegistry, pinManager: opts.pinManager });
     const verifyPin = createVerifyPin({ pinManager: opts.pinManager });
     const pinConfigured = !!(opts.pinManager && opts.pinManager.isEnabled());
-    // Fileless (tests): no budget file on disk, but a cost cap must still span runs.
-    const budgetFile = opts.budgetFile || (opts.fileless && config?.security?.max_cost_per_run != null
-      ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'multis-budget-')), 'budget.json')
-      : undefined);
-    shared = { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured, budgetFile };
+    shared = { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured };
     return shared;
   }
 
@@ -129,7 +124,7 @@ function createGovernanceCarrier(config, opts = {}) {
       for (const [k, v] of registry) platformRegistry.set(k, v);
     },
     async resolve() {
-      const { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured, budgetFile } = loadShared();
+      const { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured } = loadShared();
       const haltNotified = new Set(); // chats that already got this run's halt notice
       // createGate no longer consumes the ceremony (the 3-tier moved to the M9
       // core). There is no CONFIRM tier — catastrophic commands are hard-walled in
@@ -137,7 +132,7 @@ function createGovernanceCarrier(config, opts = {}) {
       const built = await createGate({
         config,
         governance,
-        budgetFile,
+        budgetFile: opts.budgetFile,
         auditPath: opts.auditPath,
         fileless: opts.fileless,
         humanPrompt: async (event) => {
@@ -2224,6 +2219,8 @@ const GIVE_UP_MS = 24 * 60 * 60 * 1000;
  * then; without it, the job has not run yet and will run as saved. Never throws.
  */
 function retryLater(job, unsent) {
+  // A recurring job is not queued: its next run comes anyway.
+  if (job.type === 'recurring') return;
   const failedAt = job.failedAt || new Date().toISOString();
   if (Date.now() - Date.parse(failedAt) >= GIVE_UP_MS) {
     console.error(`[scheduler] Job ${job.id}: giving up, not delivered 24h after the first failure.`);
@@ -2250,8 +2247,7 @@ async function deliver(job, platform, texts) {
       await platform.send(job.chatId, texts[i]);
     } catch (err) {
       console.error(`[scheduler] Job ${job.id}: send failed: ${err.message}`);
-      // A recurring job is not queued: its next run comes anyway.
-      if (job.type !== 'recurring') retryLater(job, texts.slice(i));
+      retryLater(job, texts.slice(i));
       return;
     }
   }
@@ -2278,7 +2274,7 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
     const platform = platformRegistry.get(job.platformName);
     if (!platform) {
       console.error(`[scheduler] No platform for job ${job.id} (${job.platformName})`);
-      if (job.type !== 'recurring') retryLater(job, job.unsent);
+      retryLater(job, job.unsent);
       return;
     }
 

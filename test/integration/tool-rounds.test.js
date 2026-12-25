@@ -59,6 +59,8 @@ function boot({ security = {}, provider = scriptedProvider(), fileless = false, 
     .map((t) => ({ ...t, execute: async ({ command }) => { ran.push(command); return `ran: ${command}`; } }));
   const router = createMessageRouter(env.config, {
     provider, tools, toolsConfig: {}, runtimePlatform: 'linux', governanceFile: GOV, fileless,
+    // Fileless keeps no budget file of its own; a cost cap needs one to span runs.
+    budgetFile: fileless ? path.join(env.tmpDir, 'budget.json') : undefined,
     memoryBaseDir: env.memoryBaseDir,
     indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async () => ({}), promotionSweep: async () => 0 },
   });
