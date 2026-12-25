@@ -62,8 +62,9 @@ function createHumanPrompt({ platformRegistry, pinManager, config, autoResponder
     // reply (waiting was both confusing — "deny" was meaningless — and the cause
     // of a needless 60s humanChannel timeout on every cap halt). (#3)
     if (event.kind === 'halt') {
-      try { await platform.send(chatId, summary); } catch { /* best-effort */ }
-      return { decision: 'terminate', reason: 'halt acknowledged (no top-up UX)' };
+      let notified = null;
+      try { await platform.send(chatId, summary); notified = chatId; } catch { /* best-effort */ }
+      return { decision: 'terminate', reason: 'halt acknowledged (no top-up UX)', notified };
     }
 
     // Serial-poll transports (Beeper) cannot do inline HITL: awaiting the reply

@@ -1,4 +1,6 @@
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 const { logAudit } = require('../governance/audit');
 const { addAllowedUser, isOwner, saveConfig, backupConfig, updateChatMeta, getMultisDir, PATHS, defaultModeForRole, allowedModesForRole, roleLabel } = require('../config');
 const { listSkills } = require('../skills/executor');
@@ -15,7 +17,7 @@ const { adaptTools } = require('../tools/adapter');
 const { getPlatform } = require('../tools/platform');
 const { Loop, Retry, CircuitBreaker, HaltError, unitAssembler } = require('bare-agent');
 const { getScheduler, unpackJob, parseRemind, parseCron, formatJob } = require('./scheduler');
-const { createGate } = require('../governance/gate');
+const { createGate, loadGovernance } = require('../governance/gate');
 const { createHumanPrompt, createCeremonyPrompt, createVerifyPin } = require('../governance/human-channel');
 const { PendingRegistry } = require('./pending');
 const { ASK_KIND, openAsk, resumeAsk, expireAsk } = require('./ask-dispatcher');
@@ -80,21 +82,46 @@ async function notifyAdmins(platformRegistry, config, text) {
 }
 
 // ---------------------------------------------------------------------------
-// Governance — bareguard Gate per router instance. Shared budget + audit
-// across all chats served by this router. Lazy-init: built on first agent
-// loop invocation since loading the ESM `bareguard` module requires `await
-// import()`.
+// Governance — one bareguard Gate PER RUN (bareguard: "construct once per run").
+// Tool-round counts and a halted gate belong to the run that caused them; the audit
+// file and the budget file are shared, so the cost cap still spans every run.
 //
-// gov.resolve() returns the bundle. gov.platformRegistry is mutable so the
-// humanPrompt closure can route prompts back via the registered platforms.
+// gov.resolve() opens a run and returns its bundle. gov.platformRegistry is mutable
+// so the humanPrompt closure can route prompts back via the registered platforms.
 // ---------------------------------------------------------------------------
 
 function createGovernanceCarrier(config, opts = {}) {
   const platformRegistry = new Map();
-  let resolved = null;
-  let resolving = null;
+  let shared = null;
 
-  const carrier = {
+  // What every run reuses: loaded once per process.
+  function loadShared() {
+    if (shared) return shared;
+    const governance = opts.governance || loadGovernance();
+    const humanPrompt = opts.humanPrompt || createHumanPrompt({
+      platformRegistry,
+      pinManager: opts.pinManager,
+      config,
+      pending: opts.pending,
+      timeoutMs: (config?.security?.checkpoint_timeout || 60) * 1000,
+    });
+    // Park-and-resume ceremony (M9 fix 2026-06-22): the governed core never
+    // blocks on an inline PIN await (a serial Beeper poll loop would deadlock).
+    // It returns NEEDS_CEREMONY; the caller prompts via `ceremonyPrompt`, parks
+    // the action, returns, and the PIN reply is verified by `verifyPin`. All share
+    // one pinManager → one PendingRegistry, no second parallel PIN path.
+    const ceremonyPrompt = createCeremonyPrompt({ platformRegistry, pinManager: opts.pinManager });
+    const verifyPin = createVerifyPin({ pinManager: opts.pinManager });
+    const pinConfigured = !!(opts.pinManager && opts.pinManager.isEnabled());
+    // Fileless (tests): no budget file on disk, but a cost cap must still span runs.
+    const budgetFile = opts.budgetFile || (opts.fileless && config?.security?.max_cost_per_run != null
+      ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'multis-budget-')), 'budget.json')
+      : undefined);
+    shared = { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured, budgetFile };
+    return shared;
+  }
+
+  return {
     platformRegistry,
     setPlatformRegistry(registry) {
       // copy entries from the router's registry into ours so humanPrompt can
@@ -102,47 +129,26 @@ function createGovernanceCarrier(config, opts = {}) {
       for (const [k, v] of registry) platformRegistry.set(k, v);
     },
     async resolve() {
-      if (resolved) return resolved;
-      if (resolving) return resolving;
-      resolving = (async () => {
-        const humanPrompt = opts.humanPrompt || createHumanPrompt({
-          platformRegistry,
-          pinManager: opts.pinManager,
-          config,
-          pending: opts.pending,
-          timeoutMs: (config?.security?.checkpoint_timeout || 60) * 1000,
-        });
-        // createGate no longer consumes the ceremony (the 3-tier moved to the M9
-        // core). There is no CONFIRM tier — catastrophic commands are hard-walled in
-        // the core, never ceremonied.
-        const built = await createGate({
-          config,
-          humanPrompt,
-          auditPath: opts.auditPath,
-          budgetFile: opts.budgetFile,
-          fileless: opts.fileless,
-          governance: opts.governance,
-        });
-        // Park-and-resume ceremony (M9 fix 2026-06-22): the governed core never
-        // blocks on an inline PIN await (a serial Beeper poll loop would deadlock).
-        // It returns NEEDS_CEREMONY; the caller prompts via `ceremonyPrompt`, parks
-        // the action, returns, and the PIN reply is verified by `verifyPin`. All share
-        // one pinManager → one PendingRegistry, no second parallel PIN path.
-        const ceremonyPrompt = createCeremonyPrompt({ platformRegistry, pinManager: opts.pinManager });
-        const verifyPin = createVerifyPin({ pinManager: opts.pinManager });
-        const pinConfigured = !!(opts.pinManager && opts.pinManager.isEnabled());
-        resolved = { ...built, ceremonyPrompt, verifyPin, pinConfigured };
-        return resolved;
-      })();
-      // Self-heal on transient init failure (e.g. bareguard ESM import error).
-      // Without this, every subsequent message would receive the same rejected
-      // promise and the bot would be permanently broken until restart.
-      resolving.catch(() => { resolving = null; });
-      return resolving;
+      const { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured, budgetFile } = loadShared();
+      const haltNotified = new Set(); // chats that already got this run's halt notice
+      // createGate no longer consumes the ceremony (the 3-tier moved to the M9
+      // core). There is no CONFIRM tier — catastrophic commands are hard-walled in
+      // the core, never ceremonied.
+      const built = await createGate({
+        config,
+        governance,
+        budgetFile,
+        auditPath: opts.auditPath,
+        fileless: opts.fileless,
+        humanPrompt: async (event) => {
+          const verdict = await humanPrompt(event);
+          if (verdict?.notified) haltNotified.add(String(verdict.notified));
+          return verdict;
+        },
+      });
+      return { ...built, ceremonyPrompt, verifyPin, pinConfigured, haltNotified };
     },
   };
-
-  return carrier;
 }
 
 // ---------------------------------------------------------------------------
@@ -1266,7 +1272,8 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   const adapted = adaptTools(tools, ctx);
 
   // Resolve governance lazily on first call (ESM bareguard requires await import)
-  const bundle = gov ? await gov.resolve() : {};
+  // One run = one Gate. /plan passes one bundle for all its steps.
+  const bundle = opts.bundle || (gov ? await gov.resolve() : {});
   const { policy, onLlmResult, onToolResult, verifyPin, pinConfigured, ceremonyPrompt, denylist } = bundle;
 
   // M9 increment 3 — the LLM door through the one governed core. A tool whose
@@ -1366,6 +1373,14 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     // the "Locked out…" notice) is already in chat, so end quietly — surfacing a
     // tool-result string here would make the model re-narrate it (double message).
     if (result.error === 'halt:ceremony-parked' || result.error === 'halt:ceremony-locked') return '';
+    // A bareguard halt (tool-round cap, budget). Its notice normally reached this chat
+    // already through humanPrompt, so add nothing; the raw token never goes to chat.
+    if (String(result.error).startsWith('halt:')) {
+      bundle.halted = true;
+      logAudit({ action: 'loop_bounded', error: String(result.error), chatId: ctx.chatId, user_id: ctx.senderId });
+      // The notice went to another chat (approvals route to the owner): say so here.
+      return bundle.haltNotified?.has(String(ctx.chatId)) ? '' : '(stopped early — a run limit was reached)';
+    }
     // bare-agent ≥0.27 honest-termination tokens (BA-6/11/12/13) — bounded exits, not faults. Pre-0.27
     // these came back as a clean empty answer (truncation/refusal) or spun to the round cap (deny/stuck);
     // now the Loop names them and BA-5 preserves the model's last text on every terminating path. Surface
@@ -1505,8 +1520,8 @@ async function routeAsk(msg, platform, config, indexer, provider, question, getM
       gov,
     });
 
-    // Empty answer = a destructive tool parked its PIN ceremony and halted the turn
-    // (runAgentLoop swallows 'halt:ceremony-parked' → ''). The PIN prompt is already
+    // Empty answer = the turn halted and chat already has its line: a parked PIN
+    // ceremony (the prompt) or a run limit (bareguard's notice). For a ceremony, that is
     // the only thing to say — don't post an empty bubble or record anything here. The
     // turn isn't complete: the dispatcher records (request → outcome) on the PIN reply
     // (M10 §5), so recent.json holds NOTHING about this turn while it's pending.
@@ -2254,7 +2269,7 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
         config,
         gov,
       });
-      await platform.send(job.chatId, answer);
+      if (answer) await platform.send(job.chatId, answer); // '' = the halt notice said it
       logAudit({ action: 'agentic_tick', jobId: job.id, jobAction: job.action });
     } catch (err) {
       await platform.send(job.chatId, `Job [${job.id}] failed: ${err.message}`);
@@ -2402,13 +2417,21 @@ async function routePlan(msg, platform, config, provider, goal, toolDeps) {
     const admin = isOwner(msg.senderId, config, msg);
     const userTools = getToolsForUser(allTools, admin, tCfg);
 
-    for (const step of steps) {
+    // One /plan is one question: its steps share a run, so max_tool_rounds caps the
+    // whole plan however many steps the model wrote.
+    const bundle = gov ? await gov.resolve() : undefined;
+    for (const [i, step] of steps.entries()) {
       try {
         const answer = await runAgentLoop(provider, [{ role: 'user', content: step.action }], userTools, {
+          bundle,
           ctx: { senderId: msg.senderId, chatId: msg.chatId, isOwner: admin, runtimePlatform, platform, platformName: msg.platform, config, platformRegistry },
           config,
           gov,
         });
+        if (bundle?.halted) {
+          await platform.send(msg.chatId, `Plan stopped at step ${i + 1} of ${steps.length}.`);
+          return;
+        }
         await platform.send(msg.chatId, `Step "${step.action}": ${answer}`);
       } catch (err) {
         await platform.send(msg.chatId, `Step "${step.action}" failed: ${err.message}`);

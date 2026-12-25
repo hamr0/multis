@@ -403,6 +403,27 @@ function loadGovernance() {
   }
 }
 
+const _seeding = new Map(); // budget file → in-flight seed
+
+/** True if `file` holds parseable JSON. */
+function isJsonFile(file) {
+  try { JSON.parse(fs.readFileSync(file, 'utf8')); return true; } catch { return false; }
+}
+
+/**
+ * With the budget file missing or corrupt, bareguard rebuilds spend AND toolRounds from
+ * the whole audit log, so the Gate that does it starts with every past tool call counted
+ * against max_tool_rounds. Let a throwaway Gate do that rebuild (it writes the file);
+ * the run's own Gate then only reads the spend.
+ */
+function seedBudgetFile(Gate, cfg) {
+  const file = cfg.budget.sharedFile;
+  if (!_seeding.has(file)) {
+    _seeding.set(file, new Gate(cfg).init().finally(() => _seeding.delete(file)));
+  }
+  return _seeding.get(file);
+}
+
 /**
  * Startup check: load governance.json and dry-construct a fileless Gate from it (no I/O, no
  * init), so a bad entry or a symlinked scope root throws a GovernanceConfigError here, once,
@@ -440,8 +461,10 @@ async function createGate(opts = {}) {
     ? null  // explicit null → fileless in-memory (bareguard 0.4 B4)
     : (opts.auditPath || path.join(getMultisDir(), 'logs', 'gate.jsonl'));
 
+  // Every run has its own Gate, so a cost cap accumulates in the shared budget file. A
+  // fileless caller passes its own file if the spend must outlive this Gate.
   const budgetFile = opts.fileless
-    ? undefined
+    ? opts.budgetFile
     : (opts.budgetFile || path.join(getMultisDir(), 'run', 'budget.json'));
 
   const cfg = buildGateConfig({
@@ -471,6 +494,10 @@ async function createGate(opts = {}) {
 
   if (opts.config?.security?.checkpoint_timeout) {
     cfg.humanChannelTimeoutMs = opts.config.security.checkpoint_timeout * 1000;
+  }
+
+  if (cfg.budget?.sharedFile && !isJsonFile(cfg.budget.sharedFile)) {
+    await seedBudgetFile(Gate, cfg);
   }
 
   let gate;

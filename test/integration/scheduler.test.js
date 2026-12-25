@@ -210,6 +210,41 @@ describe('/jobs and /cancel', () => {
   });
 });
 
+describe('tool-round limit', () => {
+  it('every run of a recurring agent job gets the full limit', async () => {
+    const ran = [];
+    const tools = TOOLS.filter((t) => t.name === 'exec')
+      .map((t) => ({ ...t, execute: async ({ command }) => { ran.push(command); return 'ran'; } }));
+    let n = 0;
+    const provider = { generate: async () => (++n % 4 === 0
+      ? { text: 'job done', toolCalls: [], usage: {} }
+      : { text: '', toolCalls: [{ id: `t${n}`, name: 'exec', arguments: { command: 'echo tick' } }], usage: {} }) };
+    const { say, telegram } = start(
+      { tools, provider, governanceFile: { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: [], denied: [] } } },
+      { llm: { provider: 'mock', apiKey: 'test', max_tool_rounds: 5 } },
+    );
+    await say('/cron * * * * * tick --agent');
+    for (let i = 0; i < 3; i++) await advance(MINUTE);
+    assert.strictEqual(ran.length, 9, texts(telegram).join(' | '));
+    assert.strictEqual(count(telegram, /^job done$/), 3);
+  });
+
+  it('a job that hits the limit sends the notice only, no error line or empty bubble', async () => {
+    const tools = TOOLS.filter((t) => t.name === 'exec').map((t) => ({ ...t, execute: async () => 'ran' }));
+    let n = 0;
+    const provider = { generate: async () => ({ text: '', toolCalls: [{ id: `t${++n}`, name: 'exec', arguments: { command: 'echo tick' } }], usage: {} }) };
+    const { say, telegram } = start(
+      { tools, provider, governanceFile: { commands: { allowlist: ['echo'], denylist: [] }, paths: { allowed: [], denied: [] } } },
+      { llm: { provider: 'mock', apiKey: 'test', max_tool_rounds: 5 } },
+    );
+    await say('/remind 1m loop --agent', { chatId: 'user1' });
+    const before = telegram.sent.length;
+    await advance(MINUTE);
+    assert.strictEqual(telegram.sent.length, before + 1, texts(telegram).join(' | '));
+    assert.match(last(telegram), /too many tool steps/);
+  });
+});
+
 describe('persistence', () => {
   it('a job reloaded from scheduler.json keeps its chat, platform and agent flag', async () => {
     const { say } = start();
