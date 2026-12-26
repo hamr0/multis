@@ -254,7 +254,7 @@ Changes made via bot commands (`/mode business`, `/mode`, `/agent`, `/pin`) are 
 
 ### Telegram
 
-**How it works:** multis uses the Telegram Bot API via long polling. Your bot receives messages in real time as long as multis is running.
+**How it works:** multis uses the Telegram Bot API via long polling. Your bot receives messages in real time as long as multis is running. A reply longer than Telegram's 4096-character limit arrives as several messages, in order.
 
 **Pairing:** The first person to send `/start <pairing_code>` becomes the **owner**. The Telegram bot is then **owner-only**: anyone else who messages it — even with the code — gets `This is a private assistant.` and nothing more (no answer, no pairing). To reach other people, connect them through Beeper, not a second Telegram pairing. The pairing code is printed when multis starts. *(Pairing is Telegram-only — on Beeper there's no code: you're the owner via your Note-to-self chat, detected automatically. See [Beeper](#beeper).)*
 
@@ -648,16 +648,16 @@ After 3 wrong PIN attempts, your account is locked for 60 minutes. The bot tells
 
 All tool calls (shell commands, file reads, etc.) flow through a **bareguard Gate** (multis is bareguard's first production adopter, pinned to v0.7.0):
 - **Allowlist:** Safe commands like `ls`, `cat`, `grep`, `git`, `python`
-- **Denylist:** Dangerous commands like `rm`, `sudo`, `chmod`, `shutdown` (matched as regex patterns)
-- **Path restrictions:** Only allowed directories (like `~/Documents`) can be read or written
-- **Cost cap:** Optional per-run spending limit (set `max_cost_per_run` in config) — covers BOTH LLM tokens and tool execution. On halt, the bot pings you with current spend and asks whether to terminate
+- **Denylist:** Dangerous commands like `rm`, `sudo`, `chmod`, `shutdown`, which ask for your PIN (plain command words, not patterns)
+- **Path restrictions:** The file tools (read, send, search) work only under the allowed paths and never under the denied ones. A file search that starts above a denied path runs and leaves those files out of the results; a search that runs too long says so and asks for a smaller folder. These restrictions do not cover shell commands: an allowlisted command such as `cat` can still read a denied file
+- **Cost cap:** Optional spending limit (set `max_cost_per_run` in config) — covers BOTH LLM tokens and tool execution. Despite the name, it is a running total across all questions and restarts (kept in `~/.multis/run/budget.json`). Once spent, the bot makes no more AI calls for chats, `/ask`, `/plan` steps or `--agent` jobs. You are told the limit is reached; a contact gets your hand-off line (`business.rate_limit_message`) once, you are notified, and then nothing more. To lift it, in this order: stop multis (`multis stop`), raise `max_cost_per_run` above the amount spent, delete that file, then start it again (`multis start`). A bot that is still running writes the file again with the old limit. Lowering the limit takes the same steps: the saved file keeps the old one. Planning a `/plan` and `/remember`'s duplicate check are not counted or stopped
 - **Secrets redaction:** the bot's own API keys/tokens (`ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN`, etc.) are stripped from **both** logs automatically — the gate decision log (`gate.jsonl`) and the app audit log (`audit.log`) — so an `/exec` command that happens to contain a secret never persists it in plaintext
 - **Exec isolation:** commands run via `/exec` run in a child shell with the bot's own credentials **removed from the environment** — a command (or an LLM-driven action) can't read `$ANTHROPIC_API_KEY` and leak it
 - **Owner-only tools:** All host-reaching tools (shell exec, file read/send, system info, opening URLs, notifications, media control) are owner-only and cannot be granted to a customer, even by editing `tools.json` — a customer is never a privileged principal. The `admin` document scope is owner-only too — it is the owner's private knowledge, distinct from the public KB
 - **Approvals go to you:** the PIN prompt and any halt notice route to the owner's channel, never to the chat that triggered them — no one can self-approve a privileged action (and on Beeper, whose message loop can't pause for an inline yes/no, a flagged action escalates to that PIN rather than blocking the loop)
 - **Audit:** Every gate decision is logged at `~/.multis/logs/gate.jsonl` (structured by phase: gate, record, approval, halt, denied-owner, denied-pin). App-level events (pairing, mode change, etc.) stay at `~/.multis/logs/audit.log`. **Blocked attempts leave a trace too, not just successful ones:** a host action that's denied — a non-owner reaching for a host verb, or a destructive command where the PIN was declined — is recorded in `audit.log` as a `govern` event with `status: denied-owner` / `denied-ceremony` (alongside `executed` and `blocked`), so you can see *who tried what and was stopped*, on both the slash (`/exec`) and natural-language paths
 
-Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths. Path entries must be absolute (or start with `~/`); command entries are literal command names, not regex or glob patterns. If the file is invalid JSON or has a bad entry, `multis start` refuses to start and prints the entry to fix.
+Edit `~/.multis/auth/governance.json` to customize allowed/denied commands and paths. Path entries must be absolute (or start with `~/`); command entries are literal text, not regex or glob patterns. An allowlist entry admits commands that start with it, and cannot hold shell characters (`; & | < > $ ( )` or a backquote). A denylist entry asks for your PIN where it appears as whole words, so it must be a plain command: a bare name (`curl`, not `/usr/bin/curl`), optionally followed by arguments (`systemctl stop`), one space apart, with no quotes or pattern characters. If the file is invalid JSON or has a bad entry, `multis start` refuses to start and prints the entry to fix. It also refuses to start if it cannot write its memory database (`~/.multis/data/litectx.db`), and names the file to fix.
 
 ### Business-mode rate limiting
 
@@ -669,7 +669,7 @@ The rate limit above caps how many *replies* a contact gets; a separate **write 
 
 ### Bounding the agent loop
 
-`llm.max_tool_rounds` (default 5) caps how many tool calls the assistant can chain in a single reply, so it can't run away. Adjust in config.
+`llm.max_tool_rounds` (default 5) caps how many tool calls the assistant can chain for one question, so it can't run away. Each `/ask`, each `/plan` (all its steps together) and each `--agent` job run starts with the full limit. Adjust in config.
 
 `memory.context_budget` (default 24000 tokens) caps how much **conversation** is sent to the model on each round. On a long, tool-heavy request the back-and-forth can pile up (each tool result adds text); this keeps it within budget by always keeping your question and the most recent turns and dropping the oldest middle history — so a long session stays coherent and doesn't balloon your token cost. A normal chat is far under the budget, so this does nothing until a turn actually grows large. Set it to `0` to disable (send the full history). It does not affect the documents or saved notes the assistant retrieves for a question — those are always the top few most-relevant.
 
@@ -699,22 +699,28 @@ The rate limit above caps how many *replies* a contact gets; a separate **write 
 
 ```
 /jobs                # List all active jobs with IDs
-/cancel abc123       # Cancel a specific job
+/cancel 2            # Cancel job 2 (the number shown by /jobs)
 ```
 
-Jobs persist to disk and survive restarts.
+Jobs persist to disk and survive restarts. If a recurring job can no longer be scheduled, `/jobs` marks it as failed; it will not run again, so remove it with `/cancel <job-id>`.
+
+A one-time reminder that can't be sent is retried after 1, 5 and 15 minutes, then hourly. It is given up only when 24 hours have passed since the first failure and it has been tried at least 5 times, so time your computer spends asleep does not drop it. `/jobs` shows it as waiting, under a new number after each try. Repeating jobs are not retried; they wait for their next turn.
 
 ### AI-Powered Jobs
 
-Add `--agent` to any reminder or cron job to run the full AI agent instead of just sending text. The agent can use tools (search docs, recall memory, run commands, etc.) and sends the result to your chat.
+Add `--agent` to any reminder or cron job to run the full AI agent instead of just sending text. The agent can use read-only tools (see below) and sends the result to your chat.
 
 ```
 /remind 2h summarize today's messages --agent
 /cron 0 9 * * 1-5 morning briefing --agent
-/remind 1h check if backup completed --agent
+/remind 1h check there is a new backup file in ~/backups --agent
 ```
 
 Without `--agent`, jobs send the action text as a plain reminder (backward-compatible).
+
+An `--agent` job runs with nobody watching it, and text in a document could steer the model, so it gets only tools that read: search documents, recall memory, read a file, search inside files, find files, and system info. It cannot run shell commands (not even harmless ones), open links, change Wi-Fi, clipboard, volume or brightness, show notifications, take screenshots, send files, save notes or escalate. For any of those, ask with `/ask` or run `/exec` yourself.
+
+Jobs created before this version have no chat to deliver to. They still show in `/jobs`; remove them with `/cancel <job-id>` and create them again.
 
 ---
 

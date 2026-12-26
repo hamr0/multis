@@ -10,6 +10,8 @@ const { SECRET_ENV_KEYS } = require('../config');
 
 const MAX_OUTPUT = 4000; // Telegram message limit ~4096 chars
 
+const clamp = (s) => (s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + '\n... (truncated)' : s);
+
 // The bot's own secrets live in process.env (loadEnv reads .env). A child shell
 // inherits them by default, so a command — especially one driven by the LLM
 // agent path if prompt-injected — could `echo $ANTHROPIC_API_KEY` and exfiltrate
@@ -64,11 +66,13 @@ async function execCommand(command, userId) {
  * @param {string} file - Executable name (resolved via PATH)
  * @param {string[]} args - Arguments, passed verbatim as argv
  * @param {number} userId - User ID for audit
- * @returns {Promise<Object>} - { success, output }
+ * @param {Object} [opts]
+ * @param {boolean} [opts.raw] - whole stdout, for a caller that filters it before truncating
+ * @param {string} [opts.display] - audit line, when the argv is too long to log
+ * @returns {Promise<Object>} - { success, output, timedOut }
  */
-async function execArgv(file, args, userId) {
-  const display = `${file} ${args.join(' ')}`;
-  const clamp = (s) => (s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + '\n... (truncated)' : s);
+async function execArgv(file, args, userId, { raw = false, display = `${file} ${args.join(' ')}` } = {}) {
+  const shown = raw ? (s) => s : clamp;
   try {
     const { stdout } = await execFileAsync(file, args, {
       encoding: 'utf8',
@@ -77,13 +81,13 @@ async function execArgv(file, args, userId) {
       env: scrubbedEnv()
     });
     logAudit({ action: 'exec', user_id: userId, command: display, status: 'success' });
-    return { success: true, output: clamp(stdout) || '(no output)' };
+    return { success: true, output: raw ? stdout : clamp(stdout) || '(no output)' };
   } catch (err) {
     // find/grep exit non-zero on unreadable entries or no-match while still
     // producing valid results — surface partial stdout instead of erroring.
     if (err.stdout) {
       logAudit({ action: 'exec', user_id: userId, command: display, status: 'success' });
-      return { success: true, output: clamp(err.stdout) };
+      return { success: true, output: shown(err.stdout), timedOut: err.killed };
     }
     // grep exit 1 == "no lines matched": a clean empty result, not an error.
     if (path.basename(file) === 'grep' && err.code === 1) {
@@ -92,7 +96,7 @@ async function execArgv(file, args, userId) {
     }
     const stderr = err.stderr || err.message;
     logAudit({ action: 'exec', user_id: userId, command: display, status: 'error', error: stderr });
-    return { success: false, output: `Error: ${stderr}` };
+    return { success: false, output: `Error: ${stderr}`, timedOut: err.killed };
   }
 }
 
@@ -165,4 +169,4 @@ function listSkills() {
   return skills.join('\n') || 'No skills found.';
 }
 
-module.exports = { execCommand, execArgv, readFile, listSkills };
+module.exports = { execCommand, execArgv, readFile, listSkills, clamp, MAX_OUTPUT };

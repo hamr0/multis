@@ -25,6 +25,15 @@ async function main() {
     process.exit(1);
   }
 
+  // Same, for the memory db: litectx would open an unwritable one and lose every write.
+  try {
+    context.checkDataStore();
+  } catch (err) {
+    console.error(err.message);
+    try { logAudit({ action: 'data_store_unwritable', error: err.message }); } catch { /* logs unwritable too */ }
+    process.exit(1);
+  }
+
   console.log(`multis v${require('../package.json').version}`);
   console.log(`Pairing code: ${config.pairing_code}`);
   console.log(`Paired users: ${config.allowed_users.length}`);
@@ -81,9 +90,6 @@ async function main() {
     process.exit(1);
   }
 
-  // Initialize scheduler after platforms registered (centralized tick handler)
-  handler.initScheduler();
-
   logAudit({ action: 'bot_start', platforms: platforms.map(p => p.name), paired_users: config.allowed_users.length });
 
   for (const p of platforms) {
@@ -94,6 +100,9 @@ async function main() {
   }
 
   console.log(`Running on: ${platforms.map(p => p.name).join(', ')}`);
+
+  // After start(): the first tick runs at once, and overdue jobs need a connected platform.
+  handler.initScheduler();
 
   // Write PID file for daemon management
   const pidDir = path.dirname(PATHS.pid());

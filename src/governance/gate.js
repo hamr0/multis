@@ -175,6 +175,14 @@ function gateToolAllowlist() {
   return [...ids];
 }
 
+// bareguard's bash.allow refuses any command holding one of these, whatever the entries say.
+const SHELL_META = /[;&|<>$`()\n\r]/;
+
+// A denylist entry that matches nothing never asks for the PIN, so only plain commands pass:
+// words one space apart, ending where the whole-word match can end. A name ending "++" is let
+// through although it never matches (in the fix ledger).
+const PLAIN_COMMAND = /^(?!.*\.\+)[A-Za-z0-9][\w.+-]*(?: [\w.+=:/@,%~-]+)*(?<=\w|\+\+)$/;
+
 /** A governance.json problem the owner must fix by hand; the message names file + entry. */
 class GovernanceConfigError extends Error {}
 
@@ -207,12 +215,15 @@ function validateGovernance(governance) {
       const where = `commands.${key}[${i}]`;
       if (typeof e !== 'string' || e.trim() === '') throw bad(where, e, 'must be a non-blank command name');
       if (e.trim() === '*') throw bad(where, e, 'is not allowed ("*" would open every command)');
-      // bareguard matches a command entry as a LITERAL prefix on a word boundary (no regex/glob).
-      // These characters are regex/glob syntax or shell metacharacters (which bareguard denies
-      // outright), so an entry containing one can never match a real command.
-      const meta = e.match(/[*^$\[(|\\?{})]|\.[+*]/);
+      if (key === 'denylist') {
+        if (!PLAIN_COMMAND.test(e)) throw bad(where, e, 'is not a plain command, so it may never ask for your PIN; write the plain command name, e.g. "rm"');
+        return;
+      }
+      // bareguard matches an allowlist entry as a literal command prefix, so any other string
+      // can admit something: refuse only what cannot.
+      const meta = e.match(SHELL_META);
       if (meta) {
-        throw bad(where, e, `contains ${JSON.stringify(meta[0])}; bareguard matches a literal command prefix, not a regex or glob, so this entry would never match (write the command name, e.g. "ls")`);
+        throw bad(where, e, `contains ${JSON.stringify(meta[0])}; a command holding that shell character is refused outright, so this entry can never match (write the command name, e.g. "ls")`);
       }
     });
   }
@@ -337,6 +348,21 @@ function resolveFsPath(action) {
 }
 
 /**
+ * "Is this file under a path in governance.paths.denied?", for the search tools: the Gate only
+ * checks where a search starts. `denied` is the Gate's own fs.deny. Matched as written and by
+ * real path, as the Gate does; a file whose real path cannot be read counts as denied.
+ */
+function deniedPathMatcher(denied) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+  const roots = denied.flatMap((d) => [path.resolve(d), real(d)]).filter(Boolean);
+  const under = (p) => roots.some((r) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
+  return (file) => {
+    const target = real(file);
+    return target === null || under(target) || under(path.resolve(file));
+  };
+}
+
+/**
  * Action translator passed to wireGate. Maps multis tool names to bareguard's
  * canonical types (bash, read). bareguard 0.4.1+ reads cmd/path out of
  * action.args directly via fallback, so we keep the verbatim args form — no
@@ -403,6 +429,27 @@ function loadGovernance() {
   }
 }
 
+const _seeding = new Map(); // budget file → in-flight seed
+
+/** True if `file` holds parseable JSON. */
+function isJsonFile(file) {
+  try { JSON.parse(fs.readFileSync(file, 'utf8')); return true; } catch { return false; }
+}
+
+/**
+ * With the budget file missing or corrupt, bareguard rebuilds spend AND toolRounds from
+ * the whole audit log, so the Gate that does it starts with every past tool call counted
+ * against max_tool_rounds. Let a throwaway Gate do that rebuild (it writes the file);
+ * the run's own Gate then only reads the spend.
+ */
+function seedBudgetFile(Gate, cfg) {
+  const file = cfg.budget.sharedFile;
+  if (!_seeding.has(file)) {
+    _seeding.set(file, new Gate(cfg).init().finally(() => _seeding.delete(file)));
+  }
+  return _seeding.get(file);
+}
+
 /**
  * Startup check: load governance.json and dry-construct a fileless Gate from it (no I/O, no
  * init), so a bad entry or a symlinked scope root throws a GovernanceConfigError here, once,
@@ -440,8 +487,10 @@ async function createGate(opts = {}) {
     ? null  // explicit null → fileless in-memory (bareguard 0.4 B4)
     : (opts.auditPath || path.join(getMultisDir(), 'logs', 'gate.jsonl'));
 
+  // Every run has its own Gate, so a cost cap accumulates in the shared budget file. A
+  // fileless caller passes its own file if the spend must outlive this Gate.
   const budgetFile = opts.fileless
-    ? undefined
+    ? opts.budgetFile
     : (opts.budgetFile || path.join(getMultisDir(), 'run', 'budget.json'));
 
   const cfg = buildGateConfig({
@@ -471,6 +520,10 @@ async function createGate(opts = {}) {
 
   if (opts.config?.security?.checkpoint_timeout) {
     cfg.humanChannelTimeoutMs = opts.config.security.checkpoint_timeout * 1000;
+  }
+
+  if (cfg.budget?.sharedFile && !isJsonFile(cfg.budget.sharedFile)) {
+    await seedBudgetFile(Gate, cfg);
   }
 
   let gate;
@@ -533,6 +586,8 @@ async function createGate(opts = {}) {
     // extraDestructive). Surface it here so the single governed core feeds the SAME
     // list to bareguard that the LLM-path and slash-path both classify against.
     denylist: governance?.commands?.denylist || [],
+    // The same list fs.deny gets, for the search tools to filter their results with.
+    deniedPaths: cfg.fs?.deny || [],
     HaltError,
   };
 }
@@ -541,6 +596,8 @@ module.exports = {
   createGate,
   buildGateConfig,
   translateAction,
+  escapeRegex,
+  deniedPathMatcher,
   ownerCheck,
   loadGovernance,
   makeActionTranslator,

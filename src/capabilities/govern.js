@@ -43,7 +43,7 @@ const RESULT = Object.freeze({
  * @param {Object}   p
  * @param {Object|string} p.capability  a capability descriptor or its name/alias
  * @param {Object}   p.args             concrete arguments
- * @param {Object}   p.ctx              { isOwner, platform, chatId, senderId, ... }
+ * @param {Object}   p.ctx              { isOwner, platform, chatId, senderId, unattended, ... }
  * @param {Object}   p.deps
  * @param {Function} [p.deps.verifyPin]          async (ctx, reply) => { ok, reason? } — park-and-resume ceremony
  * @param {boolean}  [p.deps.pinConfigured]      false → no PIN set; ceremony degrades to a no-op
@@ -117,6 +117,13 @@ async function runGovernedAction({ capability, args = {}, ctx = {}, deps = {}, c
   // the action, and returns (freeing the loop); the PIN reply re-enters here with
   // `ceremonyReply`, verified via deps.verifyPin, and only then executes.
   if (requiresCeremony(tier)) {
+    // Unattended (a scheduled job): nobody can type a PIN, and "no PIN set" must not
+    // turn into "run it" with no one watching. Skipped, never parked.
+    if (ctx.unattended) {
+      const noPin = deps.pinConfigured === false;
+      if (deps.audit) await deps.audit(plainIntent(cap, args, tier), { capability: cap.name, tier, ctx, status: noPin ? 'skipped-no-pin' : 'skipped-needs-pin' }).catch(() => {});
+      return { kind: RESULT.DENIED, ok: false, reason: 'unattended', noPin, tier, echo };
+    }
     if (!deps.verifyPin) {
       // No verifier wired → we cannot run the ceremony. Fail closed rather than
       // execute a destructive action unprotected.

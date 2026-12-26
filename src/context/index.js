@@ -49,6 +49,46 @@ function toScope(scope) {
   return scope; // 'admin' / 'user:<chatId>' are litectx scope strings verbatim
 }
 
+/** Where the store lives: ~/.multis/data and multis's own db in it. */
+function dbPaths() {
+  const dataDir = path.dirname(PATHS.db());
+  return { dataDir, dbPath: path.join(dataDir, 'litectx.db') };
+}
+
+/**
+ * Startup check: throw, readably, if the store cannot be written. litectx 0.41+ opens an
+ * unwritable store without complaint and only fails at the first write, so memory would
+ * be lost while chat looked normal. Real writes, not fs.access (wrong for root and
+ * read-only mounts). It never opens litectx.db with SQLite: on a read-only db that can
+ * leave read-only -wal/-shm files behind.
+ */
+function checkDataStore() {
+  const { dataDir, dbPath } = dbPaths();
+  let target = dbPath;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    // 1. A throwaway db: can SQLite create, write and sync a file in this directory?
+    const Database = require('better-sqlite3');
+    const probe = path.join(dataDir, `.write-check-${process.pid}-${Date.now()}.db`);
+    try {
+      const db = new Database(probe);
+      try { db.exec('CREATE TABLE probe (x)'); } finally { db.close(); }
+    } finally {
+      for (const suffix of ['', '-journal']) fs.rmSync(probe + suffix, { force: true });
+    }
+    // 2. The real files, where they exist: can each be opened for writing?
+    for (const suffix of ['', '-wal', '-shm']) {
+      target = dbPath + suffix;
+      if (fs.existsSync(target)) fs.closeSync(fs.openSync(target, 'r+'));
+    }
+  } catch (err) {
+    throw new Error(
+      `data store is not writable: ${target} (${err.message}). Give your user write access to ` +
+      `${dataDir} and the litectx.db* files in it (chmod u+rwX), or free disk space, then start again.`
+    );
+  }
+}
+
 /**
  * Construct (once) the process-wide LiteCtx in fail-closed multi-tenant mode.
  * Idempotent and concurrency-safe.
@@ -61,9 +101,8 @@ async function init(opts = {}) {
     const { LiteCtx, GLOBAL, assemble } = await import('litectx');
     _GLOBAL = GLOBAL;
     _assemble = assemble;  // M5: pure budget-fit verb (no instance/scope needed) — exposed via assembleUnits()
-    const dataDir = path.dirname(PATHS.db());        // ~/.multis/data
+    const { dataDir, dbPath } = dbPaths();
     const root = path.join(dataDir, 'ctx');           // litectx root (inert: multis never index()-es a repo)
-    const dbPath = path.join(dataDir, 'litectx.db');  // own DB
     fs.mkdirSync(root, { recursive: true });
     const cfg = { root, dbPath, strictScope: true };  // fail-closed: missing scope throws (multis is multi-tenant)
     // R4: semantic recall (BM25 + KNN paraphrase). Opt-in per call so the test suite stays BM25-only
@@ -335,7 +374,7 @@ function stats() {
 function raw() { return ctx(); }
 
 module.exports = {
-  init, setBounds, raw,
+  init, checkDataStore, setBounds, raw,
   indexFile, indexBuffer, search, get, purge, stats,
   // M4 native memory ladder
   rememberEpisode, rememberFact, factCandidates, recallMemory, promotionSweep, forgetMemory,

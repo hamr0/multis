@@ -234,12 +234,12 @@ Providers are handled by `bare-agent` library. Configuration in `~/.multis/confi
 
 ### bare-agent + bareguard integration
 
-The agent loop is provided by `bare-agent ^0.63.0`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.41.0` via `wireGate(gate, { actionTranslator })`.
+The agent loop is provided by `bare-agent ^0.65.0`. All governance (allowlists, audit, budget, humanChannel) is delegated to `bareguard ^0.41.0` via `wireGate(gate, { actionTranslator })`.
 
 | Component | Package | What it does |
 |-----------|---------|--------------|
 | **Loop** | bare-agent | LLM → tool_use → execute → loop. `policy(tool, args, ctx)` from wireGate gates every tool call. `onLlmResult`/`onToolResult` callbacks forward usage to `gate.record` so `budget.maxCostUsd` covers BOTH LLM and tool spend. `HaltError` from the policy exits the loop cleanly (never leaks `[HALT:]` to the model). Drives `/ask` and `/plan` |
-| **Gate** | bareguard | Single source of truth for governance: `bash.allow`/`bash.denyPatterns`, `fs.readScope`/`fs.deny`, `content.askPatterns` (absorbs multis' prompt-injection patterns), `secrets.envVars`, `budget.maxCostUsd`, `limits.maxToolRounds`, `humanChannel` (single callback for every ask/halt). Built lazily in `src/governance/gate.js` (bareguard is ESM, multis is CJS — dynamic import) |
+| **Gate** | bareguard | Single source of truth for governance: `bash.allow`/`bash.denyPatterns`, `fs.readScope`/`fs.deny`, `content.askPatterns` (absorbs multis' prompt-injection patterns), `secrets.envVars`, `budget.maxCostUsd`, `limits.maxToolRounds`, `humanChannel` (single callback for every ask/halt). One Gate per run, built in `src/governance/gate.js` (bareguard is ESM, multis is CJS — dynamic import); audit and budget files are shared across runs |
 | **wireGate** | bare-agent/bareguard | `wireGate(gate, { actionTranslator })` returns `{policy, onLlmResult, onToolResult, filterTools}`. multis' translator only maps tool NAMES (`exec → bash`, `read_file/send_file/grep_files/find_files → read`) — args pass through verbatim because bareguard 0.4.1+ reads `args.command` / `args.path` via fallback. Owner-bypass for non-owner shell tools is layered as a pre-check before `wireGate.policy` and recorded to the gate audit |
 | **humanChannel** | bareguard contract | `src/governance/human-channel.js` routes ask/halt back to the originating chat via `event.action._ctx.{platform, chatId, senderId}` (v0.4 contract); reuses the pending-reply Map pattern from `src/bot/checkpoint.js` |
 | **Retry** | bare-agent | Automatic retry on 429/5xx with configurable max attempts and timeout |
@@ -460,7 +460,7 @@ Chunks outside role **never reach the LLM context**. This is the hard boundary.
 
 ## 7. Governance + Security
 
-### Governance — bareguard Gate (bareguard 0.41 + bare-agent 0.63; originally built on 0.4.2 / 0.10.2)
+### Governance — bareguard Gate (bareguard 0.41 + bare-agent 0.65; originally built on 0.4.2 / 0.10.2)
 
 As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `Loop` via `wireGate(gate)`. One `humanChannel` callback handles every ask/halt event; one structured JSONL audit at `~/.multis/logs/gate.jsonl` records every gate decision; `budget.maxCostUsd` covers both LLM and tool spend via `Loop({onLlmResult, onToolResult})`. multis is bareguard's first production adopter — v0.14.0 closed the last seam (no more `*2` arithmetic, no more `bash.cmd` / `fs.path` field hoisting).
 
@@ -468,9 +468,9 @@ As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `
 
 | governance.json | → Gate config |
 |---|---|
-| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup |
+| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup, as is an allowlist entry holding a shell character, and so is a denylist entry that is not a plain command (words of a command, one space apart, no pattern characters) |
 | `paths.allowed` | `fs.readScope` + `fs.writeScope` (entries must be absolute or `~/x`; a regex like `.*` or a relative path makes startup fail with the entry named; `[]` = deny) |
-| `paths.denied` | `fs.deny` |
+| `paths.denied` | `fs.deny`. The Gate checks only where a search starts, so `grep_files` / `find_files` also drop denied files from their results (`deniedPathMatcher`) |
 | (derived) | `tools.allowlist`: the gate identity of every host tool in the capability registry (`bash`, `read`, `open_url`, `search_docs`, …). Not `["*"]`; an unregistered tool type is denied. bareguard 0.40+ asks on an unset allowlist, so it must be set |
 | (built-in) | `net.allowDomains: ["*"]` (only `open_url` carries a URL); `denyPrivateIps` stays at its default (on), so loopback / link-local / private hosts are denied |
 | `llm.legacy_max_tokens` | OpenAI provider `legacyMaxTokens` (default false; set true for older OpenAI-compatible servers that reject `max_completion_tokens`) |
@@ -484,7 +484,7 @@ One `governance.json` covers all platforms (Linux, macOS, Windows, Android). Unu
 - **Allowlist:** Safe commands across all OSes — `ls`/`dir`, `cat`/`type`, `grep`/`find`/`where`, `curl`/`wget`, `git`/`npm`/`node`/`python`, media (`playerctl`, `osascript`), clipboard (`xclip`, `pbcopy`, `clip`), screenshots (`grim`, `screencapture`, `snippingtool`), Termux (`termux-*` for Android)
 - **Denylist:** Destructive commands — `rm`/`rmdir`/`del`/`rd`, `sudo`/`su`/`runas`, `dd`/`mkfs`/`format`/`diskpart`, `chmod`/`chown`/`icacls`, `kill`/`killall`/`taskkill`, `shutdown`/`reboot`/`halt`
 - **Path restrictions:** Allowed dirs (`~/Documents`, `~/Downloads`, `~/Projects`, `~/PycharmProjects`, `~/Desktop`) vs denied (`/etc`, `/var`, `/usr`, `/System`, `/bin`, `/sbin`, `C:\Windows`, `C:\Program Files`). Symlinks resolved via `realpathSync` before checking.
-- **Cost cap:** Optional `config.security.max_cost_per_run` → `budget.maxCostUsd`. On halt, bareguard fires `humanChannel(event)` with the originating chat's `_ctx` so the prompt routes back to the right user. multis' default humanPrompt treats "yes" on halt as `terminate` (no top-up UX).
+- **Cost cap:** Optional `config.security.max_cost_per_run` → `budget.maxCostUsd`. A running total across runs and restarts (`run/budget.json`), despite the name. On halt, `humanChannel` notifies the owner and terminates that run's Gate (no top-up UX). `runAgentLoop` also checks `gate.budget.check()` before the first model call, so a spent cap stops text-only answers too; a contact gets the hand-off line, never figures.
 - **Action shape translation:** multis tool names (`exec`, `read_file`, `send_file`, `grep_files`, `find_files`) are mapped to bareguard's canonical types (`bash`, `read`) via `wireGate(gate, { actionTranslator })` (bareagent 0.10.2 / bareguard 0.4.2 seam). bareguard's `bashCheck` reads `args.command` and `fsCheck` reads `args.path` via fallback, so the translator passes args through verbatim — no field hoisting. Symlinks are resolved via `realpathSync` and written back to `args.path` inside the translator before the gate sees them. `send_file` is mapped to `{type:'read'}` so `fs.deny` gates outbound files.
 - **Halt protocol:** halt-severity decisions throw `HaltError` from the policy; Loop catches it, exits cleanly, and returns `result.error = 'halt:<rule>'`. The `[HALT:]` string never reaches the LLM. (multis surfaces this to the user as a normal "LLM error" via the existing try/catch.)
 - **Audit split:** bareguard writes gate decisions to `~/.multis/logs/gate.jsonl` (forensic, structured by phase: `gate`, `record`, `approval`, `halt`, `topup`, `terminate`). multis' `src/governance/audit.js` keeps the 50+ app-event call sites at `~/.multis/logs/audit.log` (pairing, mode change, capture, escalation, etc.).
@@ -642,7 +642,7 @@ Built-in scheduler via bare-agent's `Scheduler`, runs inside the daemon process.
 | `/remind <duration> <action>` | One-shot reminder | `/remind 2h check inbox` |
 | `/cron <expression> <action>` | Recurring scheduled task | `/cron 0 9 * * 1-5 morning briefing` |
 | `/jobs` | List active scheduled jobs | |
-| `/cancel <id>` | Cancel a scheduled job | `/cancel job-abc123` |
+| `/cancel <id>` | Cancel a scheduled job | `/cancel 2` |
 
 Duration format: `1m`, `5m`, `1h`, `2h`, `1d`, etc. Cron uses standard 5-field expressions.
 
@@ -861,13 +861,15 @@ The LLM agent has access to tools via bare-agent's `Loop`. Tools are defined in 
 
 - **`read_file`** — read file or list directory, path-validated via governance
 - **`grep_files`** — `grep -rn` wrapper, searches file contents by pattern in a directory
-- **`find_files`** — `find -name` wrapper (maxdepth 5), locates files by name/glob
+- **`find_files`** — `find -iname` wrapper (maxdepth 6), locates files by name/glob
+- Both searches leave out files under `paths.denied`, stop after 10 seconds; a search cut off with nothing to show asks for a smaller folder
+- **`screenshot`** — takes no output path; saves to a new temporary directory and returns the path
 - **`send_file`** — sends a file as attachment to the chat. Telegram uses `sendDocument()`. Beeper not yet supported (graceful fallback). Path governance applies
 
 ### Governance integration
 
-- `exec`, `grep_files`, `find_files` go through `isCommandAllowed()` allowlist
-- `read_file`, `send_file` go through `isPathAllowed()` path restrictions
+- `exec` goes through the Gate's command allowlist and the PIN tier
+- `read_file`, `send_file`, `grep_files`, `find_files` go through the Gate's path restrictions (`fs.readScope` / `fs.deny`)
 - All tool calls are audit-logged with tool name, input, user, status
 
 ---
@@ -1071,14 +1073,15 @@ Three tiers of proactive behavior, from simple to autonomous.
 
 **Tier 1: Agentic Reminders (DONE)**
 
-`/remind` and `/cron` accept `--agent` flag. When a job fires with `agentic: true`, the tick handler runs `runAgentLoop` instead of sending plain text. The agent has the owner's full toolset (search docs, recall memory, exec, etc.) and sends the result to the originating chat.
+`/remind` and `/cron` accept `--agent` flag. When a job fires with `agentic: true`, the tick handler runs `runAgentLoop` instead of sending plain text. The agent is offered only the read-only tools in `UNATTENDED_TOOLS` (`src/tools/registry.js`: search_docs, recall_memory, read_file, grep_files, find_files, system_info) and sends the result to the originating chat.
 
-- Jobs store `chatId` and `platformName` — resolved at fire time, not from closure
+- Jobs store `chatId`, `platformName` and `agentic` inside the Scheduler's `action` field (`unpackJob` flattens it) — resolved at fire time, not from closure
+- A new tool is excluded from jobs until someone adds it to that list, so a job has no shell. Second lock: no PIN can be collected during a job, so `runGovernedAction` (`ctx.unattended`) would still skip a destructive command, notify the owner once per run and log `skipped-needs-pin` / `skipped-no-pin`
 - Agentic jobs always run as owner (only owner can create them)
 - Memory/RAG context loaded for the job's chatId at fire time
-- Max 5 tool rounds (configurable via `config.llm.max_tool_rounds`)
+- Max 5 tool rounds per run (configurable via `config.llm.max_tool_rounds`); a `/plan` is one run across its steps. Each run has its own Gate, so a halted run does not affect the next
 - Errors caught per-job, logged, sent to chat as "Job [id] failed: ..."
-- Backward-compatible: old jobs without `agentic` field fall back to plain text
+- Jobs saved by older versions have no chat: never delivered, never auto-deleted; listed in `/jobs`, removed with `/cancel`
 
 ```
 /remind 2h check inbox                    → plain text

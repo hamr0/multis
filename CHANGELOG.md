@@ -2,6 +2,39 @@
 
 All notable changes to multis. Pre-stable (0.x) — versions track feature milestones, not releases.
 
+## [0.23.1] — 2026-12-26
+
+### Changed
+
+- **Dependencies:** `bare-agent` `^0.63.0` → `^0.65.0`, `litectx` `^0.36.0` → `^0.44.0`, `mammoth` `^1.8.0` → `^1.13.0`, `@huggingface/transformers` `^4.2.0` → `^4.3.2`. `cron-parser` `^5.10.1` is now a direct dependency, so `/cron` cannot be left without it.
+
+### Fixed
+
+- **`/remind`, `/cron`, `/jobs` and `/cancel` work again.** Jobs keep their chat, platform and `--agent` flag, so `--agent` jobs now run the agent. One-time reminders fire once, and `/cancel` takes the number shown by `/jobs`. `/jobs` marks a recurring job that can no longer be scheduled as failed.
+- **A one-time reminder or job result that cannot be sent is retried** after 1, 5 and 15 minutes, then hourly. It is dropped only after 24 hours and at least 5 tries. A failed send does not run an `--agent` job again. Repeating jobs are not retried.
+- **A job is sent only on its own platform**, and the scheduler starts after the platforms have connected.
+- **`--agent` with no task is rejected** by `/remind` and `/cron`.
+- **The tool-round limit (`max_tool_rounds`) applies to each question.** It was counted across the whole process, so tools stopped working until a restart. A `/plan` counts as one question.
+- **Telegram messages over 4096 characters are split** instead of failing to send.
+- **A slow file search says it took too long.** A cut-off text search returns the matches it had found, without saying the list is incomplete. A cut-off `find_files` can still lose matches.
+- **multis refuses to start if it cannot write its memory database**, and names the file to fix.
+
+### Security
+
+- **`--agent` jobs get read-only tools only:** `search_docs`, `recall_memory`, `read_file`, `grep_files`, `find_files` and `system_info`. They cannot run shell commands or send files.
+- **A spent cost cap (`max_cost_per_run`) now stops chat too**, including `/ask`, `/plan` steps and `--agent` jobs. A contact sees no figures: they get the hand-off line once and you are notified. To lift the cap: `multis stop`, raise it, delete `~/.multis/run/budget.json`, `multis start`. Planning a `/plan` and the `/remember` duplicate check are not counted. A one-time `--agent` job that fires while the cap is spent is not run later.
+- **Halt and approval notices are never sent to a contact.**
+- **`grep_files` and `find_files` leave out files under denied paths**, even when the search starts above them. This does not cover shell commands (`cat` can still read a denied file) or hard links.
+- **The screenshot tool no longer takes an output path.** It saves to a new temporary directory, so it cannot overwrite a file.
+- **`mammoth` below 1.13.0 can be frozen by a small DOCX** (GHSA-fp33-4hh4-xjj5), and `semver` is updated to 7.8.6 (GHSA-rfgr-cjwv-66j6).
+
+### Upgrade note
+
+- **Some `governance.json` command entries accepted by 0.23.0 now stop startup.** The error names the entry.
+  - `denylist` entries must be a plain command name, optionally followed by arguments, one space apart. The name starts with an ASCII letter or digit and holds only letters, digits and `_ . + -`; the entry ends in a letter, digit, `_` or `++`. Refused, for example: paths as the command (`/usr/bin/curl`, `./run.sh`), quotes, shell characters, leading, trailing or doubled spaces, tabs, a trailing `/` or other punctuation (`rm -rf /`), and non-ASCII names. Write the plain command name (`curl`, `rm`). A name ending in `++` is accepted but never asks for the PIN.
+  - `allowlist` entries holding `;`, `&`, `<`, `>`, a backquote or a line break are now refused. Some pattern characters 0.23.0 refused there (such as `*`, `?`, `^`) are now accepted and matched as literal text.
+- **Jobs saved by earlier versions are never sent**, because they have no chat. `/jobs` still lists them; remove them with `/cancel <job-id>` and create them again.
+
 ## [0.23.0] — 2026-12-02
 
 ### Changed

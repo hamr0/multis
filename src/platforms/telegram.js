@@ -3,6 +3,28 @@ const { Platform } = require('./base');
 const { Message } = require('./message');
 const { logAudit } = require('../governance/audit');
 
+const MAX_TEXT = 4096; // Telegram rejects a longer message outright
+
+/** Cut at the last newline that fits, else the last space, else mid-word. */
+function splitText(text) {
+  if (text.length <= MAX_TEXT) return [text];
+  const pieces = [];
+  while (text.length > MAX_TEXT) {
+    let cut = text.lastIndexOf('\n', MAX_TEXT);
+    if (cut < 0) cut = text.lastIndexOf(' ', MAX_TEXT);
+    let next = cut + 1; // the newline or space itself is dropped
+    if (cut < 0) {
+      // A hard cut must not separate the two halves of a surrogate pair.
+      cut = /[\uD800-\uDBFF]/.test(text[MAX_TEXT - 1]) ? MAX_TEXT - 1 : MAX_TEXT;
+      next = cut;
+    }
+    pieces.push(text.slice(0, cut));
+    text = text.slice(next);
+  }
+  pieces.push(text);
+  return pieces.filter((p) => p.trim());
+}
+
 /**
  * Telegram platform adapter.
  * Wraps Telegraf bot, converts ctx to normalized Message objects.
@@ -74,7 +96,8 @@ class TelegramPlatform extends Platform {
   }
 
   async send(chatId, text) {
-    await this.bot.telegram.sendMessage(chatId, text);
+    // In order, one at a time. A failed piece fails the send; a retry starts from the first.
+    for (const piece of splitText(text)) await this.bot.telegram.sendMessage(chatId, piece);
   }
 
   async sendFile(chatId, filePath, caption) {

@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs');
 const { logAudit } = require('../governance/audit');
 const { addAllowedUser, isOwner, saveConfig, backupConfig, updateChatMeta, getMultisDir, PATHS, defaultModeForRole, allowedModesForRole, roleLabel } = require('../config');
 const { listSkills } = require('../skills/executor');
@@ -10,12 +11,12 @@ const { rememberWithSupersede } = require('../memory/supersede');
 const { PinManager, hashPin } = require('../security/pin');
 const { RateLimiter } = require('../security/rate-limit');
 const { detectInjection, logInjectionAttempt } = require('../security/injection');
-const { buildToolRegistry, getToolsForUser, loadToolsConfig } = require('../tools/registry');
+const { buildToolRegistry, getToolsForUser, loadToolsConfig, UNATTENDED_TOOLS } = require('../tools/registry');
 const { adaptTools } = require('../tools/adapter');
 const { getPlatform } = require('../tools/platform');
 const { Loop, Retry, CircuitBreaker, HaltError, unitAssembler } = require('bare-agent');
-const { getScheduler, parseRemind, parseCron, formatJob } = require('./scheduler');
-const { createGate } = require('../governance/gate');
+const { getScheduler, unpackJob, parseRemind, parseCron, formatJob } = require('./scheduler');
+const { createGate, loadGovernance } = require('../governance/gate');
 const { createHumanPrompt, createCeremonyPrompt, createVerifyPin } = require('../governance/human-channel');
 const { PendingRegistry } = require('./pending');
 const { ASK_KIND, openAsk, resumeAsk, expireAsk } = require('./ask-dispatcher');
@@ -54,6 +55,13 @@ function clearAdminPauses() {
   _adminPaused.clear();
 }
 
+// What a contact is told when the bot stops answering them and hands off to a human.
+const HANDOFF_NOTE = "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
+const handoffNote = (config) => config?.business?.rate_limit_message || HANDOFF_NOTE;
+
+// Contacts already handed off because the cost cap is spent. Lifting the cap needs a restart.
+const _spendCapHandedOff = new Set();
+
 /**
  * Notify the owner/admin channels. Mirrors the escalate tool's routing so
  * non-LLM events (e.g. a rate-limit trip) can reach a human. Best-effort.
@@ -80,21 +88,42 @@ async function notifyAdmins(platformRegistry, config, text) {
 }
 
 // ---------------------------------------------------------------------------
-// Governance — bareguard Gate per router instance. Shared budget + audit
-// across all chats served by this router. Lazy-init: built on first agent
-// loop invocation since loading the ESM `bareguard` module requires `await
-// import()`.
+// Governance — one bareguard Gate PER RUN (bareguard: "construct once per run").
+// Tool-round counts and a halted gate belong to the run that caused them; the audit
+// file and the budget file are shared, so the cost cap still spans every run.
 //
-// gov.resolve() returns the bundle. gov.platformRegistry is mutable so the
-// humanPrompt closure can route prompts back via the registered platforms.
+// gov.resolve() opens a run and returns its bundle. gov.platformRegistry is mutable
+// so the humanPrompt closure can route prompts back via the registered platforms.
 // ---------------------------------------------------------------------------
 
 function createGovernanceCarrier(config, opts = {}) {
   const platformRegistry = new Map();
-  let resolved = null;
-  let resolving = null;
+  let shared = null;
 
-  const carrier = {
+  // What every run reuses: loaded once per process.
+  function loadShared() {
+    if (shared) return shared;
+    const governance = opts.governance || loadGovernance();
+    const humanPrompt = opts.humanPrompt || createHumanPrompt({
+      platformRegistry,
+      pinManager: opts.pinManager,
+      config,
+      pending: opts.pending,
+      timeoutMs: (config?.security?.checkpoint_timeout || 60) * 1000,
+    });
+    // Park-and-resume ceremony (M9 fix 2026-06-22): the governed core never
+    // blocks on an inline PIN await (a serial Beeper poll loop would deadlock).
+    // It returns NEEDS_CEREMONY; the caller prompts via `ceremonyPrompt`, parks
+    // the action, returns, and the PIN reply is verified by `verifyPin`. All share
+    // one pinManager → one PendingRegistry, no second parallel PIN path.
+    const ceremonyPrompt = createCeremonyPrompt({ platformRegistry, pinManager: opts.pinManager });
+    const verifyPin = createVerifyPin({ pinManager: opts.pinManager });
+    const pinConfigured = !!(opts.pinManager && opts.pinManager.isEnabled());
+    shared = { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured };
+    return shared;
+  }
+
+  return {
     platformRegistry,
     setPlatformRegistry(registry) {
       // copy entries from the router's registry into ours so humanPrompt can
@@ -102,47 +131,26 @@ function createGovernanceCarrier(config, opts = {}) {
       for (const [k, v] of registry) platformRegistry.set(k, v);
     },
     async resolve() {
-      if (resolved) return resolved;
-      if (resolving) return resolving;
-      resolving = (async () => {
-        const humanPrompt = opts.humanPrompt || createHumanPrompt({
-          platformRegistry,
-          pinManager: opts.pinManager,
-          config,
-          pending: opts.pending,
-          timeoutMs: (config?.security?.checkpoint_timeout || 60) * 1000,
-        });
-        // createGate no longer consumes the ceremony (the 3-tier moved to the M9
-        // core). There is no CONFIRM tier — catastrophic commands are hard-walled in
-        // the core, never ceremonied.
-        const built = await createGate({
-          config,
-          humanPrompt,
-          auditPath: opts.auditPath,
-          budgetFile: opts.budgetFile,
-          fileless: opts.fileless,
-          governance: opts.governance,
-        });
-        // Park-and-resume ceremony (M9 fix 2026-06-22): the governed core never
-        // blocks on an inline PIN await (a serial Beeper poll loop would deadlock).
-        // It returns NEEDS_CEREMONY; the caller prompts via `ceremonyPrompt`, parks
-        // the action, returns, and the PIN reply is verified by `verifyPin`. All share
-        // one pinManager → one PendingRegistry, no second parallel PIN path.
-        const ceremonyPrompt = createCeremonyPrompt({ platformRegistry, pinManager: opts.pinManager });
-        const verifyPin = createVerifyPin({ pinManager: opts.pinManager });
-        const pinConfigured = !!(opts.pinManager && opts.pinManager.isEnabled());
-        resolved = { ...built, ceremonyPrompt, verifyPin, pinConfigured };
-        return resolved;
-      })();
-      // Self-heal on transient init failure (e.g. bareguard ESM import error).
-      // Without this, every subsequent message would receive the same rejected
-      // promise and the bot would be permanently broken until restart.
-      resolving.catch(() => { resolving = null; });
-      return resolving;
+      const { governance, humanPrompt, ceremonyPrompt, verifyPin, pinConfigured } = loadShared();
+      const haltNotified = new Set(); // chats that already got this run's halt notice
+      // createGate no longer consumes the ceremony (the 3-tier moved to the M9
+      // core). There is no CONFIRM tier — catastrophic commands are hard-walled in
+      // the core, never ceremonied.
+      const built = await createGate({
+        config,
+        governance,
+        budgetFile: opts.budgetFile,
+        auditPath: opts.auditPath,
+        fileless: opts.fileless,
+        humanPrompt: async (event) => {
+          const verdict = await humanPrompt(event);
+          if (verdict?.notified) haltNotified.add(String(verdict.notified));
+          return verdict;
+        },
+      });
+      return { ...built, ceremonyPrompt, verifyPin, pinConfigured, haltNotified };
     },
   };
-
-  return carrier;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,9 +551,7 @@ function createMessageRouter(config, deps = {}) {
               await rememberEpisode(false, msg.chatId, [{ role: 'user', content: msg.text }]);
             }
             if (verdict.notify) {
-              const note = config.business?.rate_limit_message
-                || "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
-              await platform.send(msg.chatId, note);
+              await platform.send(msg.chatId, handoffNote(config));
               const who = config.chats?.[msg.chatId]?.name || msg.chatId;
               await notifyAdmins(platformRegistry, config,
                 `[Rate limit] ${who} hit the ${verdict.scope} limit — bot paused for this contact; please follow up.`);
@@ -1190,6 +1196,10 @@ function wrapToolThroughCore(adaptedTool, govCtx, { verifyPin, pinConfigured, ce
     execute: (_cap, args) => original(args), // delegate → adapter (tool_call audit + tool.execute)
   });
   const renderDenied = (r) => {
+    if (r.reason === 'unattended') {
+      govCtx.unattended.skip(r); // the job sends its own fixed notice to the owner
+      return 'Skipped: this command needs the owner\'s PIN and a scheduled job cannot collect one. Do not retry it.';
+    }
     if (r.reason === 'owner_only') return 'Denied: this action requires owner privileges.';
     if (r.reason === 'catastrophic_blocked') return 'Blocked: that command is too destructive to run through me — please do it yourself in a terminal.';
     if (/_ceremony_declined$/.test(r.reason || '')) return r.message || 'Action cancelled — the required PIN was not provided.';
@@ -1254,6 +1264,31 @@ function wrapToolThroughCore(adaptedTool, govCtx, { verifyPin, pinConfigured, ce
   };
 }
 
+/**
+ * The reply for a turn that may not run because the cost cap is spent. The owner gets the
+ * returned text. A contact gets no figures: once per chat the hand-off line is sent and a
+ * human is told, then nothing ('' is returned).
+ */
+async function stopForSpendCap(ctx, config, { spentUsd, capUsd }) {
+  const audit = () => logAudit({ action: 'spend_cap', user_id: ctx.senderId, chatId: ctx.chatId });
+  if (ctx.isOwner) {
+    audit();
+    return `Spending limit reached ($${spentUsd.toFixed(2)} spent, limit $${capUsd.toFixed(2)}). To lift it, in this order: stop multis (multis stop), raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then start it again (multis start).`;
+  }
+  if (_spendCapHandedOff.has(ctx.chatId)) return '';
+  _spendCapHandedOff.add(ctx.chatId);
+  try {
+    await ctx.platform.send(ctx.chatId, handoffNote(config));
+  } catch (err) {
+    console.error(`[spend-cap] hand-off line not sent: ${err.message}`);
+  }
+  const who = config.chats?.[ctx.chatId]?.name || ctx.chatId;
+  await notifyAdmins(ctx.platformRegistry, config,
+    `[Spending limit] ${who} got no answer: the cost cap is spent — please follow up.`);
+  audit();
+  return '';
+}
+
 async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // maxRounds removed in bare-agent 0.10 — round caps live in the bareguard
   // Gate as limits.maxToolRounds, derived from config.llm.max_tool_rounds.
@@ -1262,8 +1297,22 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   const adapted = adaptTools(tools, ctx);
 
   // Resolve governance lazily on first call (ESM bareguard requires await import)
-  const bundle = gov ? await gov.resolve() : {};
+  // One run = one Gate. /plan passes one bundle for all its steps.
+  const bundle = opts.bundle || (gov ? await gov.resolve() : {});
   const { policy, onLlmResult, onToolResult, verifyPin, pinConfigured, ceremonyPrompt, denylist } = bundle;
+  // The search tools drop denied files from their results (the Gate only checks where they start).
+  ctx.deniedPaths = bundle.deniedPaths;
+
+  // A spent cost cap stops chat too: the Gate only halts tool calls, so a text-only answer
+  // would keep spending. Checked here before the first model call, and in `assemble` below
+  // before every later one, because a call to a tool that was not offered reaches no Gate.
+  const capSpent = () => bundle.gate?.budget.check()?.rule === 'budget.maxCostUsd';
+  const stopSpent = () => {
+    bundle.halted = true;
+    ctx.spendCapped = true;
+    return stopForSpendCap(ctx, config, bundle.gate.budget);
+  };
+  if (capSpent()) return stopSpent();
 
   // M9 increment 3 — the LLM door through the one governed core. A tool whose
   // capability can require a ceremony (today: `exec`/run_shell, dynamic severity)
@@ -1282,6 +1331,8 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     // The conversational request driving this turn — rides a parked ceremony ask so
     // the dispatcher records (request → outcome) at the PIN reply (M10 §5).
     requestText: ctx.requestText || null,
+    // Set by the scheduler tick only: ceremonies are skipped, never run or parked.
+    unattended: ctx.unattended || null,
   };
   // Park-and-resume needs the shared registry + an interactive channel to prompt
   // and to deliver the deferred result. Present on the interactive /ask path; absent
@@ -1316,7 +1367,7 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // context, pre-M5 behavior). The hook is a non-destructive VIEW (result.msgs stays complete, so episode
   // recording is unaffected) and fail-open (an assemble fault sends full context, never halts).
   const contextBudget = config?.memory?.context_budget;
-  const assemble = contextBudget
+  const fit = contextBudget
     ? unitAssembler(async (units) => {
         const r = await context.assembleUnits(units, { budget: contextBudget });
         // Silent on a normal turn (nothing dropped); logs only when budget pressure actually engages —
@@ -1327,6 +1378,11 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
         return r;
       })
     : null;
+  // Runs before each model call, so a round that ends in a text answer is still delivered.
+  const assemble = async (msgs, runCtx) => {
+    if (capSpent()) throw new HaltError('cost cap spent', { rule: 'budget.maxCostUsd' });
+    return fit ? fit(msgs, runCtx) : msgs;
+  };
 
   // "Always ask" confirms (e.g. before every exec) are governed by bareguard's
   // flags primitive inside `policy`, routed through the single humanChannel —
@@ -1360,6 +1416,18 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     // the "Locked out…" notice) is already in chat, so end quietly — surfacing a
     // tool-result string here would make the model re-narrate it (double message).
     if (result.error === 'halt:ceremony-parked' || result.error === 'halt:ceremony-locked') return '';
+    // A bareguard halt (tool-round cap, budget). Its notice normally reached this chat
+    // already through humanPrompt, so add nothing; the raw token never goes to chat.
+    if (String(result.error).startsWith('halt:')) {
+      bundle.halted = true;
+      logAudit({ action: 'loop_bounded', error: String(result.error), chatId: ctx.chatId, user_id: ctx.senderId });
+      if (bundle.haltNotified?.has(String(ctx.chatId))) return '';
+      // The cap ran out in this turn and this chat has not been told: end it as above. An owner
+      // who already has the Gate's notice elsewhere is not sent the figures a second time.
+      if (capSpent() && !(ctx.isOwner && bundle.haltNotified?.size)) return stopSpent();
+      // The notice went to another chat (approvals route to the owner): say so here.
+      return '(stopped early — a run limit was reached)';
+    }
     // bare-agent ≥0.27 honest-termination tokens (BA-6/11/12/13) — bounded exits, not faults. Pre-0.27
     // these came back as a clean empty answer (truncation/refusal) or spun to the round cap (deny/stuck);
     // now the Loop names them and BA-5 preserves the model's last text on every terminating path. Surface
@@ -1499,12 +1567,19 @@ async function routeAsk(msg, platform, config, indexer, provider, question, getM
       gov,
     });
 
-    // Empty answer = a destructive tool parked its PIN ceremony and halted the turn
-    // (runAgentLoop swallows 'halt:ceremony-parked' → ''). The PIN prompt is already
+    // Empty answer = the turn halted and chat already has its line: a parked PIN
+    // ceremony (the prompt) or a run limit (bareguard's notice). For a ceremony, that is
     // the only thing to say — don't post an empty bubble or record anything here. The
     // turn isn't complete: the dispatcher records (request → outcome) on the PIN reply
     // (M10 §5), so recent.json holds NOTHING about this turn while it's pending.
-    if (!answer) return;
+    if (!answer) {
+      // A contact stopped by the spent cost cap: no turn completes, but what they wrote is kept.
+      if (ctx.spendCapped && mem) {
+        mem.appendToLog('user', question);
+        await rememberEpisodeFor(indexer, memCfg, admin, msg.chatId, [{ role: 'user', content: question }]);
+      }
+      return;
+    }
 
     // Reply prefix. M8 §525: CONTACT-facing replies (business + personal) carry a [Name] bot-disclosure
     // so the other party knows it's the bot, not the owner — an honest human/bot boundary. Owner/natural
@@ -2194,33 +2269,92 @@ async function routeAgents(msg, platform, agentRegistry) {
 // Scheduler commands: /remind, /cron, /jobs, /cancel
 // ---------------------------------------------------------------------------
 
+// Spacing of re-sends after a one-time job's message could not be delivered; then hourly.
+const RETRY_AFTER = ['1m', '5m', '15m'];
+const GIVE_UP_MS = 24 * 60 * 60 * 1000;
+// A sleeping or switched-off machine spends the 24h without trying, so count attempts too.
+const GIVE_UP_ATTEMPTS = 5;
+
+/**
+ * Keep a one-time job for a later try: with `unsent`, only those texts are sent
+ * then; without it, the job has not run yet and will run as saved. Never throws.
+ */
+function retryLater(job, unsent) {
+  // A recurring job is not queued: its next run comes anyway.
+  if (job.type === 'recurring') return;
+  const failedAt = job.failedAt || new Date().toISOString();
+  // `tries` counts the retries queued so far, so this failure was attempt number tries + 1.
+  if (Date.now() - Date.parse(failedAt) >= GIVE_UP_MS && (job.tries || 0) + 1 >= GIVE_UP_ATTEMPTS) {
+    console.error(`[scheduler] Job ${job.id}: giving up, not delivered 24h after the first failure.`);
+    logAudit({ action: 'delivery_gave_up', jobId: job.id, platform: job.platformName });
+    return;
+  }
+  const { action, agentic, chatId, platformName } = job;
+  const tries = job.tries || 0;
+  try {
+    getScheduler().add({
+      type: 'once',
+      schedule: RETRY_AFTER[tries] || '1h',
+      action: { action, agentic, chatId, platformName, unsent, failedAt, tries: tries + 1 },
+    });
+  } catch (err) {
+    console.error(`[scheduler] Job ${job.id}: could not be saved for a retry: ${err.message}`);
+  }
+}
+
+/** Every scheduler send goes through here. Never throws. */
+async function deliver(job, platform, texts) {
+  for (let i = 0; i < texts.length; i++) {
+    try {
+      await platform.send(job.chatId, texts[i]);
+    } catch (err) {
+      console.error(`[scheduler] Job ${job.id}: send failed: ${err.message}`);
+      retryLater(job, texts.slice(i));
+      return;
+    }
+  }
+}
+
 /**
  * Factory: centralized tick handler for scheduler jobs.
  * Resolves platform from registry at fire time, not from a closure.
- * Agentic jobs run through runAgentLoop with owner's full toolset.
+ * Agentic jobs run through runAgentLoop with read-only tools (UNATTENDED_TOOLS).
  */
 function createSchedulerTick({ platformRegistry, config, provider, indexer, getMem, memCfg, allTools, toolsConfig, runtimePlatform, maxToolRounds, gov }) {
+  const undeliverable = new Set(); // logged once per process
   return async (job) => {
-    const platform = platformRegistry.get(job.platformName) || platformRegistry.values().next().value;
+    // Jobs saved by older versions carry no chat: never send, never auto-delete.
+    if (!job.chatId) {
+      if (!undeliverable.has(job.id)) {
+        undeliverable.add(job.id);
+        console.error(`[scheduler] Job ${job.id} has no chat and cannot be delivered; remove it with /cancel ${job.id} and create it again.`);
+      }
+      return;
+    }
+
+    // No fallback to another platform: the chat id means nothing there.
+    const platform = platformRegistry.get(job.platformName);
     if (!platform) {
       console.error(`[scheduler] No platform for job ${job.id} (${job.platformName})`);
+      retryLater(job, job.unsent);
       return;
     }
 
-    if (!job.agentic) {
-      await platform.send(job.chatId, `Reminder: ${job.action}`);
-      return;
-    }
+    // Already ran; only the send failed. Never run the agent or its tools again.
+    if (job.unsent) return deliver(job, platform, job.unsent);
+
+    if (!job.agentic) return deliver(job, platform, [`Reminder: ${job.action}`]);
 
     // Agentic path — run full agent loop as owner
-    if (!provider) {
-      await platform.send(job.chatId, `Job [${job.id}] failed: LLM not configured.`);
-      return;
-    }
+    if (!provider) return deliver(job, platform, [`Job [${job.id}] failed: LLM not configured.`]);
 
+    const out = [];
+    // Tool calls the governed core skipped for want of a PIN. One notice per run.
+    const skipped = [];
     try {
       const admin = true; // agentic jobs always run as owner
-      const userTools = getToolsForUser(allTools || [], admin, toolsConfig);
+      const userTools = getToolsForUser(allTools || [], admin, toolsConfig)
+        .filter((t) => UNATTENDED_TOOLS.has(t.name));
       const mem = getMem ? getMem(job.chatId, { isAdmin: admin }) : null;
       // Agentic jobs run as owner, so recall is scoped to 'admin' (admin ∪ global-KB)
       // — identical to the owner's interactive /ask. recall() is fail-closed and never
@@ -2232,17 +2366,46 @@ function createSchedulerTick({ platformRegistry, config, provider, indexer, getM
 
       const answer = await runAgentLoop(provider, [{ role: 'user', content: job.action }], userTools, {
         system,
-        ctx: { senderId: config.owner_id, chatId: job.chatId, isOwner: admin, runtimePlatform, indexer, provider, memoryManager: mem, platform, platformName: job.platformName, config, platformRegistry },
+        ctx: { senderId: config.owner_id, chatId: job.chatId, isOwner: admin, runtimePlatform, indexer, provider, memoryManager: mem, platform, platformName: job.platformName, config, platformRegistry, unattended: { skip: (r) => skipped.push(r) } },
         config,
         gov,
       });
-      await platform.send(job.chatId, answer);
+      if (answer) out.push(answer); // '' = the halt notice said it
       logAudit({ action: 'agentic_tick', jobId: job.id, jobAction: job.action });
     } catch (err) {
-      await platform.send(job.chatId, `Job [${job.id}] failed: ${err.message}`);
+      out.push(`Job [${job.id}] failed: ${err.message}`);
       console.error(`[scheduler] Agentic job ${job.id} error: ${err.message}`);
     }
+
+    // Fixed text, not the model's: it must reach the owner even if the model says nothing.
+    // The command itself stays out of chat (it can carry secrets); audit.log has it.
+    if (skipped.length) {
+      out.push(skipped[0].noPin
+        ? `⚠️ Job [${job.id}]: a risky command was skipped because no PIN is set. Run \`multis init\` to set one.`
+        : `⚠️ Job [${job.id}]: a command was skipped because it needs your PIN, which a scheduled job can't ask for. Run it yourself with /exec.`);
+    }
+    await deliver(job, platform, out);
   };
+}
+
+/**
+ * Save a /remind or /cron job. multis' fields ride inside `action` (see unpackJob).
+ * Returns the job id, or null after telling the owner the schedule is unusable.
+ */
+async function addJob(msg, platform, type, { schedule, action, agentic }) {
+  try {
+    return getScheduler().add({
+      type,
+      schedule,
+      action: { action, agentic, chatId: String(msg.chatId), platformName: msg.platform },
+    });
+  } catch (err) {
+    // RangeError = a duration too large for a date. Anything else (e.g. save failed) is not ours.
+    if (!(err instanceof RangeError) && !/Cannot parse schedule/.test(err.message)) throw err;
+    const what = type === 'recurring' ? 'cron expression' : 'duration';
+    await platform.send(msg.chatId, `"${schedule}" is not a valid ${what}. Nothing was scheduled.`);
+    return null;
+  }
 }
 
 async function routeRemind(msg, platform, config, provider, toolDeps) {
@@ -2256,17 +2419,10 @@ async function routeRemind(msg, platform, config, provider, toolDeps) {
     return;
   }
 
-  const scheduler = getScheduler();
-  const job = scheduler.add({
-    schedule: parsed.schedule,
-    action: parsed.action,
-    type: 'one-shot',
-    agentic: parsed.agentic || false,
-    chatId: String(msg.chatId),
-    platformName: msg.platform
-  });
+  const id = await addJob(msg, platform, 'once', parsed);
+  if (id === null) return;
   const tag = parsed.agentic ? ' [agent]' : '';
-  await platform.send(msg.chatId, `Reminder set: "${parsed.action}" in ${parsed.schedule}${tag} [${job.id}]`);
+  await platform.send(msg.chatId, `Reminder set: "${parsed.action}" in ${parsed.schedule}${tag} [${id}]`);
   logAudit({ action: 'remind', user_id: msg.senderId, schedule: parsed.schedule, jobAction: parsed.action, agentic: parsed.agentic });
 }
 
@@ -2281,17 +2437,10 @@ async function routeCron(msg, platform, config, provider, toolDeps) {
     return;
   }
 
-  const scheduler = getScheduler();
-  const job = scheduler.add({
-    schedule: parsed.schedule,
-    action: parsed.action,
-    type: 'recurring',
-    agentic: parsed.agentic || false,
-    chatId: String(msg.chatId),
-    platformName: msg.platform
-  });
+  const id = await addJob(msg, platform, 'recurring', parsed);
+  if (id === null) return;
   const tag = parsed.agentic ? ' [agent]' : '';
-  await platform.send(msg.chatId, `Cron job added: "${parsed.action}"${tag} [${job.id}]`);
+  await platform.send(msg.chatId, `Cron job added: "${parsed.action}"${tag} [${id}]`);
   logAudit({ action: 'cron', user_id: msg.senderId, schedule: parsed.schedule, jobAction: parsed.action, agentic: parsed.agentic });
 }
 
@@ -2300,8 +2449,7 @@ async function routeJobs(msg, platform, config) {
     await platform.send(msg.chatId, 'Owner only command.');
     return;
   }
-  const scheduler = getScheduler();
-  const jobs = scheduler.list();
+  const jobs = getScheduler().list().filter((j) => j.status !== 'done').map(unpackJob);
   if (jobs.length === 0) {
     await platform.send(msg.chatId, 'No active jobs.');
     return;
@@ -2320,8 +2468,11 @@ async function routeCancel(msg, platform, config, jobId) {
     return;
   }
   const scheduler = getScheduler();
-  const removed = scheduler.remove(jobId.trim());
-  if (removed) {
+  // Digits only: Number() alone would also take "0x2", "2e0" and "".
+  const id = jobId.trim();
+  const job = /^\d+$/.test(id) && scheduler.list().find((j) => j.status !== 'done' && j.id === Number(id));
+  if (job) {
+    scheduler.remove(job.id);
     await platform.send(msg.chatId, `Job ${jobId} cancelled.`);
     logAudit({ action: 'cancel_job', user_id: msg.senderId, jobId });
   } else {
@@ -2368,13 +2519,23 @@ async function routePlan(msg, platform, config, provider, goal, toolDeps) {
     const admin = isOwner(msg.senderId, config, msg);
     const userTools = getToolsForUser(allTools, admin, tCfg);
 
-    for (const step of steps) {
+    // One /plan is one question: its steps share a run, so max_tool_rounds caps the
+    // whole plan however many steps the model wrote.
+    const bundle = gov ? await gov.resolve() : undefined;
+    for (const [i, step] of steps.entries()) {
       try {
+        const ctx = { senderId: msg.senderId, chatId: msg.chatId, isOwner: admin, runtimePlatform, platform, platformName: msg.platform, config, platformRegistry };
         const answer = await runAgentLoop(provider, [{ role: 'user', content: step.action }], userTools, {
-          ctx: { senderId: msg.senderId, chatId: msg.chatId, isOwner: admin, runtimePlatform, platform, platformName: msg.platform, config, platformRegistry },
+          bundle,
+          ctx,
           config,
           gov,
         });
+        if (bundle?.halted) {
+          if (ctx.spendCapped) await platform.send(msg.chatId, answer);
+          await platform.send(msg.chatId, `Plan stopped at step ${i + 1} of ${steps.length}.`);
+          return;
+        }
         await platform.send(msg.chatId, `Step "${step.action}": ${answer}`);
       } catch (err) {
         await platform.send(msg.chatId, `Step "${step.action}" failed: ${err.message}`);

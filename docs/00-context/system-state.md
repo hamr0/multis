@@ -105,7 +105,8 @@ All config lives in `~/.multis/`:
 | Package | Purpose |
 |---------|---------|
 | `telegraf` | Telegram bot framework |
-| `bare-agent ^0.63.0` | Agent loop, Retry, CircuitBreaker, Checkpoint, Scheduler, wireGate (with `actionTranslator`), HaltError |
+| `bare-agent ^0.65.0` | Agent loop, Retry, CircuitBreaker, Checkpoint, Scheduler, wireGate (with `actionTranslator`), HaltError |
+| `cron-parser ^5.10.1` | Cron expressions for `/cron` (used through bare-agent's Scheduler) |
 | `bareguard ^0.41.0` | Gate + humanChannel + audit + budget + `limits.maxToolRounds` (ESM; dynamic-imported from multis' CJS) |
 | `better-sqlite3` | SQLite database |
 | `pdfjs-dist` | PDF parsing (TOC + per-page text) |

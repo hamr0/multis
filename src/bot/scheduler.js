@@ -21,9 +21,19 @@ function getScheduler(onTick) {
       interval: 60000,
       onError: (err, job) => console.error(`[scheduler] Job ${job.id} error: ${err.message}`),
     });
-    if (onTick) _scheduler.start(onTick);
   }
+  // Outside the block: a /jobs before initScheduler creates it unstarted. start() is idempotent.
+  if (onTick) _scheduler.start((job) => onTick(unpackJob(job)));
   return _scheduler;
+}
+
+/**
+ * bare-agent's Scheduler persists only type/schedule/action, so multis' own fields
+ * (action text, agentic, chatId, platformName) travel inside `action`. Flatten them.
+ * A job with a string action (written before this) is returned as is: it has no chat.
+ */
+function unpackJob(job) {
+  return job.action && typeof job.action === 'object' ? { ...job, ...job.action } : job;
 }
 
 /**
@@ -38,7 +48,9 @@ function parseRemind(args) {
   let action = match[2];
   const agentic = action.includes('--agent');
   if (agentic) action = action.replace(/\s*--agent\s*/, ' ').trim();
-  return { schedule: match[1], action, agentic };
+  if (!action.trim()) return null;
+  // The Scheduler only takes lowercase units; the action text keeps its case.
+  return { schedule: match[1].toLowerCase(), action, agentic };
 }
 
 /**
@@ -54,6 +66,7 @@ function parseCron(args) {
   let action = match[2];
   const agentic = action.includes('--agent');
   if (agentic) action = action.replace(/\s*--agent\s*/, ' ').trim();
+  if (!action.trim()) return null;
   return { schedule: match[1], action, agentic };
 }
 
@@ -63,7 +76,10 @@ function parseCron(args) {
 function formatJob(job) {
   const type = job.type === 'recurring' ? 'recurring' : 'one-shot';
   const agent = job.agentic ? ' [agent]' : '';
-  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}`;
+  // bare-agent marks a recurring job 'failed' when it cannot be rescheduled.
+  const failed = job.status === 'failed' ? ` [failed: will not run again, remove with /cancel ${job.id}]` : '';
+  const waiting = !job.failedAt ? '' : job.unsent ? ' [waiting to be re-sent]' : ' [not run yet, will retry]';
+  return `[${job.id}] ${type} | ${job.schedule} | ${job.action}${agent}${failed}${waiting}`;
 }
 
-module.exports = { getScheduler, parseRemind, parseCron, formatJob };
+module.exports = { getScheduler, unpackJob, parseRemind, parseCron, formatJob };

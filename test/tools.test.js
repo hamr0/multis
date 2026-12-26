@@ -91,7 +91,7 @@ describe('Tool definitions', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-find-'));
     fs.writeFileSync(path.join(dir, 'My-Resume-Doc.txt'), 'x');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    const out = await findFiles.execute({ name: 'my-resume-doc', path: dir }, { senderId: 'u' });
+    const out = await findFiles.execute({ name: 'my-resume-doc', path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.match(out, /My-Resume-Doc\.txt/, 'substring + case-insensitive match should find the file');
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -101,7 +101,7 @@ describe('Tool definitions', () => {
     fs.writeFileSync(path.join(dir, 'a.pdf'), 'x');
     fs.writeFileSync(path.join(dir, 'b.txt'), 'x');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    const out = await findFiles.execute({ name: '*.pdf', path: dir }, { senderId: 'u' });
+    const out = await findFiles.execute({ name: '*.pdf', path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.match(out, /a\.pdf/);
     assert.doesNotMatch(out, /b\.txt/);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -113,7 +113,7 @@ describe('Tool definitions', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-find-'));
     const sentinel = path.join(dir, 'pwned_find');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    await findFiles.execute({ name: `$(touch ${sentinel})`, path: dir }, { senderId: 'u' });
+    await findFiles.execute({ name: `$(touch ${sentinel})`, path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.ok(!fs.existsSync(sentinel), 'shell substitution in name must NOT execute');
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -125,8 +125,8 @@ describe('Tool definitions', () => {
     const sentinelO = path.join(dir, 'pwned_grep_opts');
     const grepFiles = TOOLS.find(t => t.name === 'grep_files');
     // injection via pattern ($()) and via the free-form options string (`;`)
-    await grepFiles.execute({ pattern: `x$(touch ${sentinelP})`, path: dir }, { senderId: 'u' });
-    await grepFiles.execute({ pattern: 'x', path: dir, options: `; touch ${sentinelO} #` }, { senderId: 'u' });
+    await grepFiles.execute({ pattern: `x$(touch ${sentinelP})`, path: dir }, { senderId: 'u', deniedPaths: [] });
+    await grepFiles.execute({ pattern: 'x', path: dir, options: `; touch ${sentinelO} #` }, { senderId: 'u', deniedPaths: [] });
     assert.ok(!fs.existsSync(sentinelP), 'shell substitution in pattern must NOT execute');
     assert.ok(!fs.existsSync(sentinelO), 'shell metachar in options must NOT execute');
     fs.rmSync(dir, { recursive: true, force: true });
@@ -158,7 +158,7 @@ describe('Tool definitions', () => {
     const origCwd = process.cwd();
     try {
       process.chdir(sandbox);
-      const out = await findFiles.execute({ name: '*', path: '-delete' }, { senderId: 'u' });
+      const out = await findFiles.execute({ name: '*', path: '-delete' }, { senderId: 'u', deniedPaths: [] });
       assert.match(out, /Invalid path/i, 'a path find could read as an option is rejected');
     } finally {
       process.chdir(origCwd);
@@ -173,17 +173,17 @@ describe('Tool definitions', () => {
     const grepFiles = TOOLS.find(t => t.name === 'grep_files');
     // `-f <file>` / `--include` / `-r /` are read-amplification / behavior-change
     // vectors; only the safe combinable short flags are permitted.
-    const bad = await grepFiles.execute({ pattern: 'x', path: dir, options: '-f /etc/passwd' }, { senderId: 'u' });
+    const bad = await grepFiles.execute({ pattern: 'x', path: dir, options: '-f /etc/passwd' }, { senderId: 'u', deniedPaths: [] });
     assert.match(bad, /Unsupported grep option/i);
     // a normal flag still works
-    const ok = await grepFiles.execute({ pattern: 'hello', path: dir, options: '-rn' }, { senderId: 'u' });
+    const ok = await grepFiles.execute({ pattern: 'hello', path: dir, options: '-rn' }, { senderId: 'u', deniedPaths: [] });
     assert.match(ok, /hello/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it('desktop tools do not execute shell injection in their string args', async () => {
-    // open_url/wifi go through execArgv (no shell); clipboard/screenshot use a
-    // shell but shq()-quote the user value. Either way `$()` must stay inert.
+    // open_url/wifi go through execArgv (no shell); clipboard uses a shell but
+    // shq()-quotes the user value. Either way `$()` must stay inert.
     // The host binaries are replaced by recording stubs on PATH so nothing
     // launches on the real desktop (xdg-open pops a file-manager error dialog);
     // each stub records its argv, so we also prove the payload arrived as ONE
@@ -194,7 +194,7 @@ describe('Tool definitions', () => {
     const mk = (n) => path.join(dir, n);
     const stub = '#!/bin/sh\nn=$(basename "$0")\nprintf \'%s\\0\' "$@" > "' + dir + '/$n.argv"\n' +
       '[ "$n" = xclip ] && cat > "' + dir + '/xclip.stdin"\nexit 0\n';
-    for (const b of ['xdg-open', 'xclip', 'gnome-screenshot', 'nmcli']) {
+    for (const b of ['xdg-open', 'xclip', 'nmcli']) {
       fs.writeFileSync(path.join(bin, b), stub, { mode: 0o755 });
     }
     const argvOf = (b) => fs.readFileSync(mk(`${b}.argv`), 'utf8').split('\0').slice(0, -1);
@@ -205,24 +205,52 @@ describe('Tool definitions', () => {
       const get = (n) => TOOLS.find(t => t.name === n);
       const url = `$(touch ${mk('pwned_url')})`;
       const clip = `$(touch ${mk('pwned_clip')})`;
-      const shot = `/tmp/x$(touch ${mk('pwned_shot')}).png`;
       const ssid = `$(touch ${mk('pwned_wifi')})`;
 
       await get('open_url').execute({ url }, ctx);
       await get('clipboard').execute({ action: 'set', text: clip }, ctx);
-      await get('screenshot').execute({ output: shot }, ctx);
       await get('wifi').execute({ action: 'connect', ssid }, ctx);
 
-      for (const n of ['pwned_url', 'pwned_clip', 'pwned_shot', 'pwned_wifi']) {
+      for (const n of ['pwned_url', 'pwned_clip', 'pwned_wifi']) {
         assert.ok(!fs.existsSync(mk(n)), `injection via ${n} must NOT execute`);
       }
       // The payload reached the program as one literal argv element.
       assert.deepStrictEqual(argvOf('xdg-open'), [url]);
-      assert.deepStrictEqual(argvOf('gnome-screenshot'), ['-f', shot]);
       assert.deepStrictEqual(argvOf('nmcli'), ['device', 'wifi', 'connect', ssid]);
       assert.strictEqual(fs.readFileSync(mk('xclip.stdin'), 'utf8'), clip);
     } finally {
       process.env.PATH = savedPath;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('screenshot', () => {
+  it('ignores an output path: an existing file is left alone', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-shot-'));
+    const victim = path.join(dir, 'config.json');
+    fs.writeFileSync(victim, 'keep me');
+    // Stands in for the real binary: writes to whatever -f names.
+    fs.writeFileSync(path.join(dir, 'gnome-screenshot'),
+      `#!/bin/sh\nprintf '%s\\0' "$@" > '${dir}/argv'\necho PNG > "$2"\n`, { mode: 0o755 });
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${savedPath}`;
+    let file;
+    try {
+      const tool = TOOLS.find((t) => t.name === 'screenshot');
+      const out = await tool.execute({ output: victim }, { senderId: 'u', runtimePlatform: 'linux' });
+      const argv = fs.readFileSync(path.join(dir, 'argv'), 'utf8').split('\0').slice(0, -1);
+      assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'keep me');
+      assert.ok(!argv.includes(victim), argv.join(' '));
+      file = argv[1];
+      assert.strictEqual(out, `Screenshot saved to ${file}`);
+      assert.strictEqual(path.basename(file), 'screenshot.png');
+      assert.strictEqual(path.dirname(path.dirname(file)), os.tmpdir());
+      assert.match(path.basename(path.dirname(file)), /^multis-screenshot-/);
+      assert.deepStrictEqual(Object.keys(tool.input_schema.properties), []);
+    } finally {
+      process.env.PATH = savedPath;
+      if (file) fs.rmSync(path.dirname(file), { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
