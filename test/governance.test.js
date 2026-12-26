@@ -634,54 +634,74 @@ describe('createGate — bareguard 0.40+ closed defaults (no new human asks, no 
     }
   };
 
-  it('(d) a command entry is refused only if it cannot do its job: compared with real bareguard', async () => {
+  // Does the command as typed, alone and with arguments, need the PIN because of this entry?
+  const asksPin = (entry) => [entry, `${entry} x`, `${entry} -x`].every((c) => classifyShellSeverity(c, [entry]) === 'destructive');
+
+  // "zz" is no real command, so bareguard's own destructive patterns cannot hide a miss.
+  const PLAIN = ['zz', 'ZZ', '7zz', 'zz-run_2.sh', 'zz.ext4', 'zz run', 'zz push --force', 'zz -rf', 'zz if=/dev/zero',
+    'zz run build:prod', 'zz publish @scope/pkg', 'zz --opt=a,b%~c', 'zz.run', 'zz.exe'];
+  const NOT_PLAIN = [
+    // never ask for the PIN
+    'zz;', 'zz>', 'zz ', ' zz', 'zz  run', 'zz\trun', 'zz\n', '/usr/bin/zz', './zz', '~/bin/zz', 'bin/zz', '.bin/zz',
+    '../zz', 'C:\\bin\\zz', '-zz', 'zz -', 'zz--', 'zz.', 'zz:', 'zz run/', "'zz'", '"zz"', "zz 'x'", 'écho', 'café',
+    // written as patterns, so matched literally they never ask where the owner meant them to
+    'zz.*push', 'zz\\s+push', 'zz .*delete', 'zz .+x', 'zz.+push', 'zz.+', '.+', '.*', '^zz', 'zz$', 'zz?', '{zz,ab}',
+    '[a-z]s', 'zz (a|b)', 'zz*', '++',
+    // not a command name
+    'user@host', 'a:zz', 'a=b', '_zz', 'x!y', '#zz', 'zz "x"'];
+
+  // The content floor is emptied: it refuses "--force" whatever the entries say.
+  it('(d) an allowlist entry is refused only if bareguard could never admit it', async () => {
     const { Gate } = await import('bareguard');
-    // "zz" is no real command, so bareguard's own destructive patterns cannot hide a miss.
-    const entries = ['zz', 'zz run', 'ZZ', 'bin/zz', 'user@host', 'a:zz', 'a=b', 'x!y', 'zz x', 'C:\\bin\\zz', 'zz\\d',
-      'zz ', ' zz', 'zz  run', 'zz\trun', "zz 'x'", 'zz "x"', 'zz --format="%h"', '"zz"', "zz'", 'zz"',
-      'écho', 'café', 'zz;', 'zz>', 'zz<', 'zz&', 'zz|cat', 'zz`', 'zz$', '(zz)', 'zz)', 'zz\n', 'zz\r',
-      'zz]', 'zz!', '#zz', 'zz#', 'zz:', 'zz -', 'zz %', 'zz +%s', '-zz', 'zz--',
-      '.*', '.+', '^zz', 'zz.*', 'zz.+', 'zz?', '{a,b}', '[a-z]s',
-      '/usr/bin/zz', './zz', '../zz', '~/bin/zz', '/usr/bin/g++', '++'];
-    for (const entry of entries) {
-      const gate = new Gate({ tools: { allowlist: ['bash'] }, bash: { allow: [entry] }, audit: { path: null }, humanChannel: async () => ({ decision: 'deny' }) });
+    for (const entry of [...PLAIN, ...NOT_PLAIN]) {
+      const gate = new Gate({ tools: { allowlist: ['bash'] }, bash: { allow: [entry] }, content: { denyPatterns: [], askPatterns: [] }, audit: { path: null }, humanChannel: async () => ({ decision: 'deny' }) });
       await gate.init();
       const admits = (await gate.check({ type: 'bash', args: { command: entry } })).outcome === 'allow';
-      // The command as normally typed, alone and with arguments.
-      const typed = entry.trim().replace(/\s+/g, ' ');
-      const asksPin = [typed, `${typed} x`, `${typed} -x`].every((c) => classifyShellSeverity(c, [entry]) === 'destructive');
       assert.strictEqual(accepts('allowlist', entry), admits, `allowlist ${JSON.stringify(entry)}`);
-      assert.strictEqual(accepts('denylist', entry), admits && asksPin, `denylist ${JSON.stringify(entry)}`);
     }
+  });
+
+  it('(d) a denylist entry must be a plain command', () => {
+    for (const entry of PLAIN) assert.ok(accepts('denylist', entry), `refused ${JSON.stringify(entry)}`);
+    for (const entry of NOT_PLAIN) assert.ok(!accepts('denylist', entry), `accepted ${JSON.stringify(entry)}`);
+    assert.throws(() => buildGateConfig({ governance: { commands: { denylist: ['zz.*push'] } } }),
+      /is not a plain command.*write the plain command name, e\.g\. "rm"/);
+  });
+
+  it('(d) every accepted denylist entry asks for the PIN (generated entries)', () => {
+    const chars = [...'zZ1_.+-=:/@,%~ é*?[$\\\'"#!;', '\t'];
+    let all = [''];
+    const entries = [...PLAIN, ...NOT_PLAIN];
+    for (let len = 1; len <= 3; len++) {
+      all = all.flatMap((s) => chars.map((c) => s + c));
+      entries.push(...all);
+    }
+    let seed = 1;
+    const rand = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    const parts = ['zz', 'zz', 'z', '1', ' ', ' ', '.', '+', '-', '--', '=', ':', '/', '@', '_', '*', '\\s', 'é'];
+    for (let i = 0; i < 20000; i++) entries.push(Array.from({ length: 2 + rand(7) }, () => parts[rand(parts.length)]).join(''));
+    let accepted = 0;
+    for (const entry of entries) {
+      // A name ending "++" never matches: the known gap below.
+      if (entry.endsWith('++') || !accepts('denylist', entry)) continue;
+      accepted++;
+      assert.ok(asksPin(entry), `accepted but never asks: ${JSON.stringify(entry)}`);
+    }
+    assert.ok(accepted > 500, `only ${accepted} entries accepted`);
   });
 
   it('(d) a name ending "++" stays accepted in the denylist (known gap, in the fix ledger)', () => {
     for (const entry of ['g++', 'clang++']) assert.ok(accepts('denylist', entry), entry);
   });
 
-  it('(d) a refused command entry says why', () => {
-    const why = (key, entry) => {
-      try { buildGateConfig({ governance: { commands: { allowlist: [], denylist: [], [key]: [entry] } } }); } catch (err) { return err.message; }
-      return '';
-    };
-    for (const key of ['allowlist', 'denylist']) assert.match(why(key, 'ls;'), /contains ";".*shell character is refused.*can never match/);
-    assert.match(why('denylist', 'zz '), /does not match "zz", so it cannot ask for your PIN/);
-    assert.match(why('denylist', 'zz  run'), /does not match "zz run"/);
-    assert.match(why('denylist', "zz 'x'"), /does not match "zz 'x'"/);
-    assert.match(why('denylist', 'café'), /does not match "café"/);
+  it('(d) a refused allowlist entry says why', () => {
+    assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: ['ls;'] } } }),
+      /contains ";".*shell character is refused.*can never match/);
   });
 
   it('(d) the shipped governance.json passes', () => {
     const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '../.multis-template/governance.json'), 'utf8'));
     assert.doesNotThrow(() => buildGateConfig({ governance: shipped }));
-  });
-
-  it('(d) a denylist path is rejected: its PIN pattern can never match', () => {
-    for (const bad of ['/usr/bin/curl', './curl', '../curl', '~/bin/curl', '.bin/curl']) {
-      assert.throws(() => buildGateConfig({ governance: { commands: { allowlist: [], denylist: [bad] } } }),
-        (err) => err instanceof GovernanceConfigError && err.message.includes('commands.denylist[0]')
-          && /bare command name, e\.g\. "curl"/.test(err.message), bad);
-    }
   });
 
   it('(d) loadGovernance: missing file falls back to empty; a file that exists but is not valid JSON throws naming the file', async () => {

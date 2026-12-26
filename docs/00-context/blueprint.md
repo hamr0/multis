@@ -468,7 +468,7 @@ As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `
 
 | governance.json | → Gate config |
 |---|---|
-| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup |
+| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup, and so is a denylist entry that is not a plain command (words of a command, one space apart, no pattern characters) |
 | `paths.allowed` | `fs.readScope` + `fs.writeScope` (entries must be absolute or `~/x`; a regex like `.*` or a relative path makes startup fail with the entry named; `[]` = deny) |
 | `paths.denied` | `fs.deny` |
 | (derived) | `tools.allowlist`: the gate identity of every host tool in the capability registry (`bash`, `read`, `open_url`, `search_docs`, …). Not `["*"]`; an unregistered tool type is denied. bareguard 0.40+ asks on an unset allowlist, so it must be set |

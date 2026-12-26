@@ -178,17 +178,10 @@ function gateToolAllowlist() {
 // bareguard's bash.allow refuses any command holding one of these, whatever the entries say.
 const SHELL_META = /[;&|<>$`()\n\r]/;
 
-/**
- * The denylist asks for the PIN by matching each entry as a whole word. Returns the command the
- * entry names, as normally typed, if the entry would not match it, else null. A name ending "++"
- * is let through although it never matches (in the fix ledger).
- */
-function missedByDenylist(entry) {
-  const typed = entry.trim().replace(/\s+/g, ' ');
-  let [re] = denylistToPatterns([entry]);
-  if (entry.endsWith('++')) re = new RegExp(re.source.replace(/\\b$/, ''), 'i');
-  return re.test(typed) ? null : typed;
-}
+// A denylist entry that matches nothing never asks for the PIN, so only plain commands pass:
+// words one space apart, ending where the whole-word match can end. A name ending "++" is let
+// through although it never matches (in the fix ledger).
+const PLAIN_COMMAND = /^(?!.*\.\+)[A-Za-z0-9][\w.+-]*(?: [\w.+=:/@,%~-]+)*(?<=\w|\+\+)$/;
 
 /** A governance.json problem the owner must fix by hand; the message names file + entry. */
 class GovernanceConfigError extends Error {}
@@ -222,19 +215,16 @@ function validateGovernance(governance) {
       const where = `commands.${key}[${i}]`;
       if (typeof e !== 'string' || e.trim() === '') throw bad(where, e, 'must be a non-blank command name');
       if (e.trim() === '*') throw bad(where, e, 'is not allowed ("*" would open every command)');
-      // Otherwise refuse only an entry that cannot do its job as written. bareguard matches an
-      // allowlist entry as a literal command prefix, so any other string can admit something.
+      if (key === 'denylist') {
+        if (!PLAIN_COMMAND.test(e)) throw bad(where, e, 'is not a plain command, so it may never ask for your PIN; write the plain command name, e.g. "rm"');
+        return;
+      }
+      // bareguard matches an allowlist entry as a literal command prefix, so any other string
+      // can admit something: refuse only what cannot.
       const meta = e.match(SHELL_META);
       if (meta) {
         throw bad(where, e, `contains ${JSON.stringify(meta[0])}; a command holding that shell character is refused outright, so this entry can never match (write the command name, e.g. "ls")`);
       }
-      const missed = key === 'denylist' ? missedByDenylist(e) : null;
-      if (missed === null) return;
-      if (e.includes('/') && !/^\w/.test(e)) {
-        const name = e.split(' ')[0].split('/').pop() || 'curl';
-        throw bad(where, e, `is a path, which would never ask for your PIN; write the bare command name, e.g. ${JSON.stringify(name)}`);
-      }
-      throw bad(where, e, `does not match ${JSON.stringify(missed)}, so it cannot ask for your PIN there: a denylist entry is matched as written, as a whole word (write the bare command name, e.g. "rm")`);
     });
   }
 }
