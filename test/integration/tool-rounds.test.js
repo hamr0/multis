@@ -208,7 +208,7 @@ describe('the cost cap still spans every question', () => {
 // A spent cap stops chat too, not only tools. Cap $2.50, each model call $1.
 describe('a spent cost cap stops chat', () => {
   const HANDOFF = "Thanks for your patience — I've reached my limit here for now and have flagged a human to follow up with you.";
-  const OWNER_REPLY = 'Spending limit reached ($3.00 spent, limit $2.50). To lift it: raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then restart multis.';
+  const OWNER_REPLY = 'Spending limit reached ($3.00 spent, limit $2.50). To lift it, in this order: stop multis (multis stop), raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then start it again (multis start).';
   const LEAK = /\$|budget|maxCost|spen[dt]|limit \$/i;
 
   /** boot() with a capped, call-counting model; `spend()` takes the total to $3 with three owner texts. */
@@ -239,16 +239,52 @@ describe('a spent cost cap stops chat', () => {
     assert.ok(episodes.at(-1)[1].startsWith('User: one more'), episodes.at(-1)[1]);
   });
 
-  it('the steps in that reply work; raising the cap alone does not', async () => {
+  /**
+   * Carry out the unlock steps in the order the given text puts them, with a message arriving
+   * before each next step (the worst moment) while the bot is running. Returns the reply to the
+   * first message after the last step.
+   */
+  async function followSteps(text) {
+    const budgetFile = path.join(env.tmpDir, '.multis', 'run', 'budget.json');
+    let cap = 2.5;
+    let running = capped({ reuse: true }); // the capped bot that printed the text
+    const steps = [
+      [/multis stop/, () => { running = null; }],
+      [/raise/, () => { cap = 10; }],
+      [/delete (~\/\.multis\/run\/budget\.json|that file)/, () => fs.rmSync(budgetFile, { force: true })],
+      // "restart" is one step that both stops and starts.
+      [/multis start|restart/, () => { running = capped({ reuse: true, security: { max_cost_per_run: cap } }); }],
+    ].map(([re, run]) => ({ at: text.search(re), run })).filter((x) => x.at >= 0).sort((x, y) => x.at - y.at);
+    for (const step of steps) {
+      step.run();
+      if (running) await running.say('/ask between steps');
+    }
+    running.telegram.sent.length = 0;
+    await running.say('/ask again');
+    return texts(running.telegram).at(-1);
+  }
+
+  it('the steps in that reply work even if a message arrives between them', async () => {
     const first = capped();
     await first.spend();
-    const budgetFile = path.join(env.tmpDir, '.multis', 'run', 'budget.json');
+    await first.say('/ask one more');
+    assert.strictEqual(await followSteps(texts(first.telegram).at(-1)), 'answered again');
+  });
+
+  it('the steps in the customer guide work the same way', async () => {
+    const first = capped();
+    await first.spend();
+    const guide = fs.readFileSync(path.join(__dirname, '../../docs/01-product/customer-guide.md'), 'utf8');
+    const line = guide.split('\n').find((l) => l.startsWith('- **Cost cap:**'));
+    assert.strictEqual(await followSteps(line.slice(line.indexOf('To lift it'))), 'answered again');
+  });
+
+  it('raising the cap alone does not lift it: the old cap is kept in budget.json', async () => {
+    const first = capped();
+    await first.spend();
     const restarted = capped({ reuse: true, security: { max_cost_per_run: 10 } });
     await restarted.say('/ask again');
-    assert.strictEqual(restarted.provider.calls, 0, 'the old cap is kept in budget.json');
-    fs.rmSync(budgetFile);
-    await restarted.say('/ask again');
-    assert.strictEqual(texts(restarted.telegram).at(-1), 'answered again');
+    assert.strictEqual(restarted.provider.calls, 0);
   });
 
   for (const telegramToo of [true, false]) {

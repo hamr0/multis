@@ -1273,7 +1273,7 @@ async function stopForSpendCap(ctx, config, { spentUsd, capUsd }) {
   const audit = () => logAudit({ action: 'spend_cap', user_id: ctx.senderId, chatId: ctx.chatId });
   if (ctx.isOwner) {
     audit();
-    return `Spending limit reached ($${spentUsd.toFixed(2)} spent, limit $${capUsd.toFixed(2)}). To lift it: raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then restart multis.`;
+    return `Spending limit reached ($${spentUsd.toFixed(2)} spent, limit $${capUsd.toFixed(2)}). To lift it, in this order: stop multis (multis stop), raise security.max_cost_per_run in ~/.multis/config.json above the amount spent, delete ~/.multis/run/budget.json, then start it again (multis start).`;
   }
   if (_spendCapHandedOff.has(ctx.chatId)) return '';
   _spendCapHandedOff.add(ctx.chatId);
