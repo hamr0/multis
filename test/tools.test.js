@@ -91,7 +91,7 @@ describe('Tool definitions', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-find-'));
     fs.writeFileSync(path.join(dir, 'My-Resume-Doc.txt'), 'x');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    const out = await findFiles.execute({ name: 'my-resume-doc', path: dir }, { senderId: 'u' });
+    const out = await findFiles.execute({ name: 'my-resume-doc', path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.match(out, /My-Resume-Doc\.txt/, 'substring + case-insensitive match should find the file');
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -101,7 +101,7 @@ describe('Tool definitions', () => {
     fs.writeFileSync(path.join(dir, 'a.pdf'), 'x');
     fs.writeFileSync(path.join(dir, 'b.txt'), 'x');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    const out = await findFiles.execute({ name: '*.pdf', path: dir }, { senderId: 'u' });
+    const out = await findFiles.execute({ name: '*.pdf', path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.match(out, /a\.pdf/);
     assert.doesNotMatch(out, /b\.txt/);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -113,7 +113,7 @@ describe('Tool definitions', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'multis-find-'));
     const sentinel = path.join(dir, 'pwned_find');
     const findFiles = TOOLS.find(t => t.name === 'find_files');
-    await findFiles.execute({ name: `$(touch ${sentinel})`, path: dir }, { senderId: 'u' });
+    await findFiles.execute({ name: `$(touch ${sentinel})`, path: dir }, { senderId: 'u', deniedPaths: [] });
     assert.ok(!fs.existsSync(sentinel), 'shell substitution in name must NOT execute');
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -125,8 +125,8 @@ describe('Tool definitions', () => {
     const sentinelO = path.join(dir, 'pwned_grep_opts');
     const grepFiles = TOOLS.find(t => t.name === 'grep_files');
     // injection via pattern ($()) and via the free-form options string (`;`)
-    await grepFiles.execute({ pattern: `x$(touch ${sentinelP})`, path: dir }, { senderId: 'u' });
-    await grepFiles.execute({ pattern: 'x', path: dir, options: `; touch ${sentinelO} #` }, { senderId: 'u' });
+    await grepFiles.execute({ pattern: `x$(touch ${sentinelP})`, path: dir }, { senderId: 'u', deniedPaths: [] });
+    await grepFiles.execute({ pattern: 'x', path: dir, options: `; touch ${sentinelO} #` }, { senderId: 'u', deniedPaths: [] });
     assert.ok(!fs.existsSync(sentinelP), 'shell substitution in pattern must NOT execute');
     assert.ok(!fs.existsSync(sentinelO), 'shell metachar in options must NOT execute');
     fs.rmSync(dir, { recursive: true, force: true });
@@ -158,7 +158,7 @@ describe('Tool definitions', () => {
     const origCwd = process.cwd();
     try {
       process.chdir(sandbox);
-      const out = await findFiles.execute({ name: '*', path: '-delete' }, { senderId: 'u' });
+      const out = await findFiles.execute({ name: '*', path: '-delete' }, { senderId: 'u', deniedPaths: [] });
       assert.match(out, /Invalid path/i, 'a path find could read as an option is rejected');
     } finally {
       process.chdir(origCwd);
@@ -173,10 +173,10 @@ describe('Tool definitions', () => {
     const grepFiles = TOOLS.find(t => t.name === 'grep_files');
     // `-f <file>` / `--include` / `-r /` are read-amplification / behavior-change
     // vectors; only the safe combinable short flags are permitted.
-    const bad = await grepFiles.execute({ pattern: 'x', path: dir, options: '-f /etc/passwd' }, { senderId: 'u' });
+    const bad = await grepFiles.execute({ pattern: 'x', path: dir, options: '-f /etc/passwd' }, { senderId: 'u', deniedPaths: [] });
     assert.match(bad, /Unsupported grep option/i);
     // a normal flag still works
-    const ok = await grepFiles.execute({ pattern: 'hello', path: dir, options: '-rn' }, { senderId: 'u' });
+    const ok = await grepFiles.execute({ pattern: 'hello', path: dir, options: '-rn' }, { senderId: 'u', deniedPaths: [] });
     assert.match(ok, /hello/);
     fs.rmSync(dir, { recursive: true, force: true });
   });

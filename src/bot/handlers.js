@@ -1300,6 +1300,8 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // One run = one Gate. /plan passes one bundle for all its steps.
   const bundle = opts.bundle || (gov ? await gov.resolve() : {});
   const { policy, onLlmResult, onToolResult, verifyPin, pinConfigured, ceremonyPrompt, denylist } = bundle;
+  // The search tools drop denied files from their results (the Gate only checks where they start).
+  ctx.deniedPaths = bundle.deniedPaths;
 
   // A spent cost cap stops chat too: the Gate only halts tool calls, so a text-only answer
   // would keep spending. Checked once: later model calls only follow tool calls, which the

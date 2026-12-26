@@ -345,6 +345,21 @@ function resolveFsPath(action) {
 }
 
 /**
+ * "Is this file under a path in governance.paths.denied?", for the search tools: the Gate only
+ * checks where a search starts. `denied` is the Gate's own fs.deny. Matched as written and by
+ * real path, as the Gate does; a file whose real path cannot be read counts as denied.
+ */
+function deniedPathMatcher(denied) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+  const roots = denied.flatMap((d) => [path.resolve(d), real(d)]).filter(Boolean);
+  const under = (p) => roots.some((r) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
+  return (file) => {
+    const target = real(file);
+    return target === null || under(target) || under(path.resolve(file));
+  };
+}
+
+/**
  * Action translator passed to wireGate. Maps multis tool names to bareguard's
  * canonical types (bash, read). bareguard 0.4.1+ reads cmd/path out of
  * action.args directly via fallback, so we keep the verbatim args form — no
@@ -568,6 +583,8 @@ async function createGate(opts = {}) {
     // extraDestructive). Surface it here so the single governed core feeds the SAME
     // list to bareguard that the LLM-path and slash-path both classify against.
     denylist: governance?.commands?.denylist || [],
+    // The same list fs.deny gets, for the search tools to filter their results with.
+    deniedPaths: cfg.fs?.deny || [],
     HaltError,
   };
 }
@@ -576,6 +593,7 @@ module.exports = {
   createGate,
   buildGateConfig,
   translateAction,
+  deniedPathMatcher,
   ownerCheck,
   loadGovernance,
   makeActionTranslator,

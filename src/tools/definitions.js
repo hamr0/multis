@@ -14,7 +14,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execCommand, execArgv, readFile } = require('../skills/executor');
+const { execCommand, execArgv, readFile, clamp, MAX_OUTPUT } = require('../skills/executor');
+const { deniedPathMatcher } = require('../governance/gate');
 const { rememberWithSupersede } = require('../memory/supersede');
 
 // Single-quote shell escaper for the few tools that genuinely need a shell
@@ -28,6 +29,43 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // the runtime guard. The schema enum is advisory only (the adapter does not
 // enforce it), so the execute fn MUST re-check before the value reaches a command.
 const MEDIA_ACTIONS = ['play', 'pause', 'play-pause', 'next', 'previous', 'stop'];
+
+// ctx.deniedPaths is the Gate's fs.deny. Without it a search cannot be filtered, so it does not run.
+const NO_DENIED_LIST = 'Denied: the denied-path list is not available, so files cannot be searched.';
+
+// Names as `grep -l --null` and `find -print0` print them. A tail with no NUL was cut off.
+const nulNames = (out) => out.split('\0').slice(0, -1);
+
+// grep and find name the files they could not read, so a message is passed on only if the one
+// path in it is the start the caller gave ("dir: ..." or "'dir': ...").
+const searchError = (out, dir) => {
+  const start = new RegExp(`${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['’]?:`, 'g');
+  return out.replace(start, '').includes('/') ? 'Error: the search could not read some files.' : out;
+};
+
+/**
+ * The Gate only checks where a search starts. So grep first lists the matching files (names
+ * end in NUL, which no file name can forge), the denied ones are dropped, and grep then reads
+ * only the rest.
+ */
+async function grepAllowed(optArgs, pattern, dir, isDenied, userId) {
+  const listArgs = optArgs.map((f) => f.replace(/[lcH]/g, '')).filter((f) => f !== '-');
+  const listed = await execArgv('grep', [...listArgs, '-l', '--null', '--', pattern, dir], userId, { raw: true });
+  if (!listed.success) return searchError(listed.output, dir);
+  const files = nulNames(listed.output).filter((f) => !isDenied(f));
+  if (files.length === 0) return 'No matches found.';
+  if (optArgs.some((f) => f.includes('l'))) return clamp(`${files.join('\n')}\n`);
+  let out = '';
+  for (let i = 0; i < files.length && out.length <= MAX_OUTPUT;) {
+    const batch = []; // kept well under the OS argument limit
+    for (let size = 0; i < files.length && size < 100000; size += Buffer.byteLength(files[i]) + 1, i++) batch.push(files[i]);
+    const display = `grep ${optArgs.join(' ')} -H -- ${pattern} (${batch.length} files)`;
+    const read = await execArgv('grep', [...optArgs, '-H', '--', pattern, ...batch], userId, { raw: true, display });
+    if (read.success) out += read.output;
+    else if (!out) return searchError(read.output, dir);
+  }
+  return clamp(out) || 'No matches found.';
+}
 
 const TOOLS = [
   // -------------------------------------------------------------------------
@@ -109,6 +147,9 @@ const TOOLS = [
       // safe short flags (combinable, e.g. `-rn`, `-rni`).
       const optArgs = (flags || '-rn').split(/\s+/).filter(Boolean);
       if (!optArgs.every((f) => /^-[rniwlcH]+$/.test(f))) return 'Unsupported grep option.';
+      const denied = ctx.deniedPaths;
+      if (!Array.isArray(denied)) return NO_DENIED_LIST;
+      if (denied.length > 0) return grepAllowed(optArgs, pattern, dir, deniedPathMatcher(denied), ctx.senderId);
       const result = await execArgv('grep', [...optArgs, '--', pattern, dir], ctx.senderId);
       if (result.denied) return `Denied: ${result.reason}`;
       return result.output || 'No matches found.';
@@ -138,9 +179,20 @@ const TOOLS = [
       // matches the real file incl. its extension; honor an explicit glob as-is.
       const hasGlob = /[*?[\]]/.test(name);
       const pattern = hasGlob ? name : `*${name}*`;
-      const result = await execArgv('find', [dir, '-maxdepth', '6', '-iname', pattern], ctx.senderId);
-      if (result.denied) return `Denied: ${result.reason}`;
-      return result.output || 'No files found.';
+      const args = [dir, '-maxdepth', '6', '-iname', pattern];
+      const denied = ctx.deniedPaths;
+      if (!Array.isArray(denied)) return NO_DENIED_LIST;
+      if (denied.length === 0) {
+        const result = await execArgv('find', args, ctx.senderId);
+        if (result.denied) return `Denied: ${result.reason}`;
+        return result.output || 'No files found.';
+      }
+      // Filtered before truncation: the Gate only checks where the search starts.
+      const result = await execArgv('find', [...args, '-print0'], ctx.senderId, { raw: true });
+      if (!result.success) return searchError(result.output, dir);
+      const isDenied = deniedPathMatcher(denied);
+      const files = nulNames(result.output).filter((f) => !isDenied(f));
+      return files.length ? clamp(`${files.join('\n')}\n`) : 'No files found.';
     }
   },
   {
