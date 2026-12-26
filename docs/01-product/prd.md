@@ -211,7 +211,7 @@ User messages:
 - `multis init` — onboarding wizard: choose personal or business (sets `default_mode`), configure Telegram token, optional LLM API key, optional Beeper setup
 - `multis start` — start daemon (background process)
 - `multis stop` — stop daemon
-- Auto-start on reboot (systemd unit on Linux, launchd plist on macOS)
+- Auto-start on reboot (systemd unit on Linux, launchd plist on macOS) — **not built** (no command installs anything); planned as M15
 
 ### Cron Scheduler
 Built-in job scheduler (inspired by openclaw's cron system):
@@ -605,6 +605,16 @@ Each module: **Goal · Riskiest assumption (POC) · Remove · Build clean · Own
 - **Scope safety:** the precise delete is tenant-fenced by litectx — `context.forgetById` calls `scoped(scope).forget({id})`, whose fence is **structural** (matches the owner-qualified physical key, so a foreign tenant's id returns 0). `forget` is **slash-only** (not an LLM tool) → no natural-language "nuke everything" path. *(Absorbed 2026-07-06 — shipped 0.19.4: this retired the earlier bridge, which used the base owner-blind `ctx.forget({id})` after a scoped-`get()` verify and was safe only under a lib-external globally-unique-id invariant. See §7 `scoped-forget-by-id.md`.)*
 - **Ceremony/picker chain:** the picker's `handle` builds the per-note ceremony ask, shows its PIN prompt, returns `{next: ask}` → the ask-dispatcher parks it (one ceremony total). This is the **serial-transport deadlock-prone path** — **live-verified on Beeper with NO poll-loop freeze** (picked #1 → PIN → deleted, the other survived).
 - **Gate / Exit — MET.** Suite **578/578** (+3 `forgetById` context tests incl. the cascade + a cross-tenant security neg-control; +6 forget-flow integration tests incl. the mutation-proven unicorn filter; 3 old bare-`/forget` tests moved to `/forget all`). Live-verified on Beeper: single-match, picker (no freeze), bare, no-match, and `/forget all` all behaved; audit log confirms `forget` executed cleanly. **litectx ask `scoped-forget-by-id.md` DELIVERED + CONSUMED (litectx 0.27.0, 2026-07-06 — shipped 0.19.4):** `forgetById` now uses `scoped(scope).forget({id})` — the structural tenant fence (foreign id → 0) retires the scoped-`get()`-verify + owner-blind-delete bridge and its globally-unique-id reliance; the cascade (delete the source episode of a promoted `fact-<episodePath>`) is preserved on the same fenced view. Re-validated failably against the **installed** 0.27.0 (cross-tenant delete → 0, foreign row survives).
+
+### M15 — persistent start (back after reboot and crash) — **PLANNED (2026-12-26; not started)**
+- **Goal:** after a reboot or a crash, multis runs again with nothing typed. While it is off, reminders do not go out and the bot does not answer.
+- **Today:** `multis start` spawns a detached process that nothing restarts. `scripts/multis.service` is unused (hardcoded developer path, not in the npm package); the customer guide has manual systemd steps for a Pi and a VPS.
+- **Build:** a command that installs, enables and removes the service. Linux: systemd user unit with `Restart=on-failure`, plus linger so it starts without a login. macOS: launchd plist. Node and install paths are filled in at install time, never hardcoded. **Open (owner):** the command name, and whether `multis init` offers it.
+- **Stop:** `multis stop` sends SIGTERM and the daemon exits 0, so it stays stopped. Keep that; add a test.
+- **Start/restart:** both spawn outside the service, where systemd does not watch. With the service installed they must go through it.
+- **Start failures:** a bad `governance.json` or unwritable memory database exits 1, so it would retry over and over. Add a start limit and keep the reason easy to see (e.g. in `multis status`).
+- **PID file:** a hard crash leaves it behind. The daemon overwrites it without reading it, so it does not block a service start, nor prevent a second copy. The CLI only checks that the PID is alive: if another of the user's programs reuses it, `start` says "already running" and `stop`/`restart` signal that program.
+- **Exit:** on a real Linux machine, multis runs after a reboot, comes back after `kill -9`, stays stopped after `multis stop`, and removing the service leaves nothing behind. macOS is checked on a real Mac or marked not verified.
 
 ---
 
