@@ -15,7 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execCommand, execArgv, readFile, clamp, MAX_OUTPUT } = require('../skills/executor');
-const { deniedPathMatcher } = require('../governance/gate');
+const { deniedPathMatcher, escapeRegex } = require('../governance/gate');
 const { rememberWithSupersede } = require('../memory/supersede');
 
 // Single-quote shell escaper for the few tools that genuinely need a shell
@@ -38,8 +38,10 @@ const nulNames = (out) => out.split('\0').slice(0, -1);
 
 // grep and find name the files they could not read, so a message is passed on only if the one
 // path in it is the start the caller gave ("dir: ..." or "'dir': ...").
-const searchError = (out, dir) => {
-  const start = new RegExp(`${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['’]?:`, 'g');
+const TOO_SLOW = 'Error: the search took too long. Give a smaller folder.';
+const searchError = ({ output: out, timedOut }, dir) => {
+  if (timedOut) return TOO_SLOW;
+  const start = new RegExp(`${escapeRegex(dir)}['’]?:`, 'g');
   return out.replace(start, '').includes('/') ? 'Error: the search could not read some files.' : out;
 };
 
@@ -50,19 +52,20 @@ const searchError = (out, dir) => {
  */
 async function grepAllowed(optArgs, pattern, dir, isDenied, userId) {
   const listArgs = optArgs.map((f) => f.replace(/[lcH]/g, '')).filter((f) => f !== '-');
-  const listed = await execArgv('grep', [...listArgs, '-l', '--null', '--', pattern, dir], userId, { raw: true });
-  if (!listed.success) return searchError(listed.output, dir);
+  // --line-buffered, here and below: what grep has found is out even if the time limit kills it.
+  const listed = await execArgv('grep', [...listArgs, '--line-buffered', '-l', '--null', '--', pattern, dir], userId, { raw: true });
+  if (!listed.success) return searchError(listed, dir);
   const files = nulNames(listed.output).filter((f) => !isDenied(f));
-  if (files.length === 0) return 'No matches found.';
+  if (files.length === 0) return listed.timedOut ? TOO_SLOW : 'No matches found.';
   if (optArgs.some((f) => f.includes('l'))) return clamp(`${files.join('\n')}\n`);
   let out = '';
   for (let i = 0; i < files.length && out.length <= MAX_OUTPUT;) {
     const batch = []; // kept well under the OS argument limit
     for (let size = 0; i < files.length && size < 100000; size += Buffer.byteLength(files[i]) + 1, i++) batch.push(files[i]);
     const display = `grep ${optArgs.join(' ')} -H -- ${pattern} (${batch.length} files)`;
-    const read = await execArgv('grep', [...optArgs, '-H', '--', pattern, ...batch], userId, { raw: true, display });
+    const read = await execArgv('grep', [...optArgs, '--line-buffered', '-H', '--', pattern, ...batch], userId, { raw: true, display });
     if (read.success) out += read.output;
-    else if (!out) return searchError(read.output, dir);
+    else if (!out) return searchError(read, dir);
   }
   return clamp(out) || 'No matches found.';
 }
@@ -151,7 +154,7 @@ const TOOLS = [
       if (!Array.isArray(denied)) return NO_DENIED_LIST;
       if (denied.length > 0) return grepAllowed(optArgs, pattern, dir, deniedPathMatcher(denied), ctx.senderId);
       const result = await execArgv('grep', [...optArgs, '--', pattern, dir], ctx.senderId);
-      if (result.denied) return `Denied: ${result.reason}`;
+      if (!result.success && result.timedOut) return TOO_SLOW;
       return result.output || 'No matches found.';
     }
   },
@@ -184,15 +187,16 @@ const TOOLS = [
       if (!Array.isArray(denied)) return NO_DENIED_LIST;
       if (denied.length === 0) {
         const result = await execArgv('find', args, ctx.senderId);
-        if (result.denied) return `Denied: ${result.reason}`;
+        if (!result.success && result.timedOut) return TOO_SLOW;
         return result.output || 'No files found.';
       }
       // Filtered before truncation: the Gate only checks where the search starts.
       const result = await execArgv('find', [...args, '-print0'], ctx.senderId, { raw: true });
-      if (!result.success) return searchError(result.output, dir);
+      if (!result.success) return searchError(result, dir);
       const isDenied = deniedPathMatcher(denied);
       const files = nulNames(result.output).filter((f) => !isDenied(f));
-      return files.length ? clamp(`${files.join('\n')}\n`) : 'No files found.';
+      if (files.length) return clamp(`${files.join('\n')}\n`);
+      return result.timedOut ? TOO_SLOW : 'No files found.';
     }
   },
   {

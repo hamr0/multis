@@ -153,6 +153,68 @@ describe('find_files and the denied list', () => {
   });
 });
 
+// The tools' 10 s limit, waited out once: every case runs at the same time.
+describe('a search that hits the time limit', () => {
+  const SLOW = 'Error: the search took too long. Give a smaller folder.';
+  let realPath;
+
+  before(() => {
+    const real = (tool) => execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim();
+    const fifo = path.join(home, 'fifo');
+    execFileSync('mkfifo', [fifo]);
+    // The real grep with a pipe nobody writes to after its files: it finds what it finds, then
+    // blocks. So what it had not flushed by then is lost, as in a slow search.
+    write('bin/grep', `#!/bin/sh
+case "$*" in
+  *--null*stuck-read*|*--null*slow-read*|*--null*two-batches*) ;;
+  *two-batches*) [ -e '${home}/batch' ] && exec sleep 30; : > '${home}/batch'; echo 'first batch line'; exit 0 ;;
+  *early-line*) echo 'early line'; exec sleep 30 ;;
+  *stuck-read*) exec sleep 30 ;;
+  *slow-read*|*--null*|*unfiltered*) exec ${real('grep')} "$@" '${fifo}' ;;
+esac
+exec ${real('grep')} "$@"
+`);
+    write('bin/find', `#!/bin/sh
+case "$*" in
+  *partial*) printf '%s\\0' '${home}/.ssh/id_rsa' '${home}/docs/plain.txt' ;;
+  *only-denied*) printf '%s\\0' '${home}/.ssh/id_rsa' ;;
+  *early-name*) echo 'early name' ;;
+esac
+exec sleep 30
+`);
+    for (const tool of ['grep', 'find']) fs.chmodSync(path.join(home, 'bin', tool), 0o755);
+    write('slow/a.txt', 'slow-read stuck-read\n');
+    // More names than one grep call takes, so the second pass runs twice.
+    for (let i = 0; i < 600; i++) write(`batches/${'n'.repeat(200)}${i}`, 'two-batches\n');
+    realPath = process.env.PATH;
+    process.env.PATH = `${path.join(home, 'bin')}${path.delimiter}${realPath}`;
+  });
+
+  after(() => {
+    process.env.PATH = realPath;
+    fs.rmSync(path.join(home, 'batches'), { recursive: true, force: true });
+  });
+
+  it('returns what it found, filtered, or says it took too long', async () => {
+    const g = (pattern, start, list) => grep.execute({ pattern, path: start }, ctx(list));
+    const f = (name, list) => find.execute({ name }, ctx(list));
+    const [found, none, onlyDenied, slowRead, stuckRead, plainGrep, names, noNames, deniedNames, plainFind,
+      earlyLine, earlyName, batches] = await Promise.all([
+      g('needle'), g('nowhere-to-be-found'), g('HIDDEN'), g('slow-read', '~/slow'), g('stuck-read', '~/slow'),
+      g('unfiltered', '~/docs', []), f('partial'), f('nothing'), f('only-denied'), f('nothing', []),
+      g('early-line', '~/docs', []), f('early-name', []), g('two-batches', '~/batches'),
+    ]);
+    assert.match(found, /docs\/plain\.txt:1:needle visible-plain/);
+    assert.match(found, /\.multis\/notes\.txt:1:needle visible-notes/);
+    assert.doesNotMatch(found, LEAK);
+    assert.match(slowRead, /slow\/a\.txt:1:slow-read/);
+    assert.strictEqual(names, `${home}/docs/plain.txt\n`);
+    // What was found wins over the message: with no list, and when a later batch is the slow one.
+    assert.deepStrictEqual([earlyLine, earlyName, batches], ['early line\n', 'early name\n', 'first batch line\n']);
+    for (const out of [none, onlyDenied, stuckRead, plainGrep, noNames, deniedNames, plainFind]) assert.strictEqual(out, SLOW);
+  });
+});
+
 describe('the deny list reaches the tools on both doors', () => {
   const calls = [['grep_files', { pattern: 'needle' }], ['find_files', { name: '*' }]];
   /** Calls both search tools, then answers; `seen` holds the tool results. */

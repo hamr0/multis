@@ -596,6 +596,7 @@ module.exports = {
   createGate,
   buildGateConfig,
   translateAction,
+  escapeRegex,
   deniedPathMatcher,
   ownerCheck,
   loadGovernance,

@@ -69,7 +69,7 @@ async function execCommand(command, userId) {
  * @param {Object} [opts]
  * @param {boolean} [opts.raw] - whole stdout, for a caller that filters it before truncating
  * @param {string} [opts.display] - audit line, when the argv is too long to log
- * @returns {Promise<Object>} - { success, output }
+ * @returns {Promise<Object>} - { success, output, timedOut }
  */
 async function execArgv(file, args, userId, { raw = false, display = `${file} ${args.join(' ')}` } = {}) {
   const shown = raw ? (s) => s : clamp;
@@ -87,7 +87,7 @@ async function execArgv(file, args, userId, { raw = false, display = `${file} ${
     // producing valid results — surface partial stdout instead of erroring.
     if (err.stdout) {
       logAudit({ action: 'exec', user_id: userId, command: display, status: 'success' });
-      return { success: true, output: shown(err.stdout) };
+      return { success: true, output: shown(err.stdout), timedOut: err.killed };
     }
     // grep exit 1 == "no lines matched": a clean empty result, not an error.
     if (path.basename(file) === 'grep' && err.code === 1) {
@@ -96,7 +96,7 @@ async function execArgv(file, args, userId, { raw = false, display = `${file} ${
     }
     const stderr = err.stderr || err.message;
     logAudit({ action: 'exec', user_id: userId, command: display, status: 'error', error: stderr });
-    return { success: false, output: `Error: ${stderr}` };
+    return { success: false, output: `Error: ${stderr}`, timedOut: err.killed };
   }
 }
 
