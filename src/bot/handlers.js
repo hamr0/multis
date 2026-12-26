@@ -1304,13 +1304,15 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   ctx.deniedPaths = bundle.deniedPaths;
 
   // A spent cost cap stops chat too: the Gate only halts tool calls, so a text-only answer
-  // would keep spending. Checked once: later model calls only follow tool calls, which the
-  // Gate halts.
-  if (bundle.gate?.budget.check()?.rule === 'budget.maxCostUsd') {
+  // would keep spending. Checked here before the first model call, and in `assemble` below
+  // before every later one, because a call to a tool that was not offered reaches no Gate.
+  const capSpent = () => bundle.gate?.budget.check()?.rule === 'budget.maxCostUsd';
+  const stopSpent = () => {
     bundle.halted = true;
     ctx.spendCapped = true;
     return stopForSpendCap(ctx, config, bundle.gate.budget);
-  }
+  };
+  if (capSpent()) return stopSpent();
 
   // M9 increment 3 — the LLM door through the one governed core. A tool whose
   // capability can require a ceremony (today: `exec`/run_shell, dynamic severity)
@@ -1365,7 +1367,7 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
   // context, pre-M5 behavior). The hook is a non-destructive VIEW (result.msgs stays complete, so episode
   // recording is unaffected) and fail-open (an assemble fault sends full context, never halts).
   const contextBudget = config?.memory?.context_budget;
-  const assemble = contextBudget
+  const fit = contextBudget
     ? unitAssembler(async (units) => {
         const r = await context.assembleUnits(units, { budget: contextBudget });
         // Silent on a normal turn (nothing dropped); logs only when budget pressure actually engages —
@@ -1376,6 +1378,11 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
         return r;
       })
     : null;
+  // Runs before each model call, so a round that ends in a text answer is still delivered.
+  const assemble = async (msgs, runCtx) => {
+    if (capSpent()) throw new HaltError('cost cap spent', { rule: 'budget.maxCostUsd' });
+    return fit ? fit(msgs, runCtx) : msgs;
+  };
 
   // "Always ask" confirms (e.g. before every exec) are governed by bareguard's
   // flags primitive inside `policy`, routed through the single humanChannel —
@@ -1414,8 +1421,12 @@ async function runAgentLoop(agentProvider, messages, tools, opts = {}) {
     if (String(result.error).startsWith('halt:')) {
       bundle.halted = true;
       logAudit({ action: 'loop_bounded', error: String(result.error), chatId: ctx.chatId, user_id: ctx.senderId });
+      if (bundle.haltNotified?.has(String(ctx.chatId))) return '';
+      // The cap ran out in this turn and this chat has not been told: end it as above. An owner
+      // who already has the Gate's notice elsewhere is not sent the figures a second time.
+      if (capSpent() && !(ctx.isOwner && bundle.haltNotified?.size)) return stopSpent();
       // The notice went to another chat (approvals route to the owner): say so here.
-      return bundle.haltNotified?.has(String(ctx.chatId)) ? '' : '(stopped early — a run limit was reached)';
+      return '(stopped early — a run limit was reached)';
     }
     // bare-agent ≥0.27 honest-termination tokens (BA-6/11/12/13) — bounded exits, not faults. Pre-0.27
     // these came back as a clean empty answer (truncation/refusal) or spun to the round cap (deny/stuck);

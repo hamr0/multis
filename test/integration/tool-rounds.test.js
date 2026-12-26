@@ -334,7 +334,7 @@ describe('a spent cost cap stops chat', () => {
     assert.deepStrictEqual(texts(telegram).slice(-2), [OWNER_REPLY, 'Plan stopped at step 4 of 5.']);
   });
 
-  it('a Beeper-only contact whose question crosses the cap sees no figures', async () => {
+  it("a contact whose own question crosses the cap at a tool call is handed off, and a human is told (Beeper only)", async () => {
     const escalate = TOOLS.find((t) => t.name === 'escalate');
     const provider = { generate: async (messages) => ({
       text: '', usage: { inputTokens: 1, outputTokens: 1 }, costUsd: 3,
@@ -342,16 +342,83 @@ describe('a spent cost cap stops chat', () => {
     }) };
     const t = capped({ provider, extraTools: [escalate] });
     const beeper = { ...mockPlatform(), getAdminChatIds: () => ['bp-self'] };
+    const episodes = [];
     // Beeper only: a router with no Telegram registered.
     const router = createMessageRouter(env.config, {
       provider, tools: [escalate], toolsConfig: {}, runtimePlatform: 'linux', governanceFile: GOV, memoryBaseDir: env.memoryBaseDir,
-      indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async () => ({}), promotionSweep: async () => 0 },
+      indexer: { search: async () => [], recallMemory: async () => [], recentMemory: async () => [], rememberEpisode: async (scope, body) => { episodes.push(body); return {}; }, promotionSweep: async () => 0 },
     });
     router.registerPlatform('beeper', beeper);
     await contact(router, beeper, 'refund please', 'cust-d');
-    assert.deepStrictEqual(beeper.sent.map((m) => [m.chatId, m.text]), [['cust-d', '[multis] (stopped early — a run limit was reached)']]);
-    assert.ok(!beeper.sent.some((m) => LEAK.test(m.text)));
+    assert.deepStrictEqual(beeper.sent.map((m) => [m.chatId, m.text.split(' ')[0]]), [['cust-d', 'Thanks'], ['bp-self', '[Spending']]);
+    assert.strictEqual(beeper.sent[0].text, HANDOFF);
+    assert.ok(!beeper.sent.some((m) => m.chatId === 'cust-d' && LEAK.test(m.text)));
+    assert.deepStrictEqual(episodes, ['User: refund please']);
     assert.strictEqual(t.telegram.sent.length, 0);
+  });
+
+  /** A model that only ever calls a tool it was not offered, for 40 rounds. No policy runs for it. */
+  const unoffered = () => {
+    let n = 0;
+    return { generate: async () => {
+      n++;
+      return {
+        text: n < 40 ? '' : 'finally', usage: { inputTokens: 1, outputTokens: 1 }, costUsd: 1,
+        toolCalls: n < 40 ? [{ id: `u${n}`, name: 'no_such_tool', arguments: { n } }] : [],
+      };
+    } };
+  };
+
+  for (const context_budget of [24000, 0]) {
+    it(`calls to an unoffered tool stop at the cap: owner (context_budget ${context_budget})`, async () => {
+      const t = capped({ provider: unoffered() });
+      env.config.memory = { ...env.config.memory, context_budget };
+      await t.say('/ask go');
+      assert.strictEqual(t.provider.calls, 3);
+      assert.deepStrictEqual(texts(t.telegram), [OWNER_REPLY]);
+      assert.strictEqual(appAudit('spend_cap').length, 1);
+    });
+  }
+
+  it('calls to an unoffered tool stop at the cap: contact gets the hand-off once, message kept', async () => {
+    const t = capped({ provider: unoffered() });
+    const beeper = beeperPlatform(t.router);
+    await contact(t.router, beeper, 'refund please', 'cust-e');
+    await contact(t.router, beeper, 'hello?', 'cust-e');
+    assert.strictEqual(t.provider.calls, 3);
+    assert.deepStrictEqual(beeper.sent.filter((m) => m.chatId === 'cust-e').map((m) => m.text), [HANDOFF]);
+    const notes = [...beeper.sent.filter((m) => m.chatId === 'bp-self'), ...t.telegram.sent];
+    assert.strictEqual(notes.length, 2, JSON.stringify(notes));
+    for (const n of notes) assert.match(n.text, /^\[Spending limit\] cust-e /);
+    assert.deepStrictEqual(t.episodes, [['user:cust-e', 'User: refund please'], ['user:cust-e', 'User: hello?']]);
+  });
+
+  it('calls to an unoffered tool stop a /plan with its reason', async () => {
+    const script = unoffered();
+    const provider = { generate: async (messages, ...rest) => {
+      if (String(messages.at(-1).content).includes('PLANME')) return scriptedProvider({ costUsd: 1 }).generate(messages, ...rest);
+      return script.generate(messages, ...rest);
+    } };
+    const t = capped({ provider });
+    await t.say('/plan PLANME a;b');
+    assert.strictEqual(t.provider.calls, 4); // the plan, then three rounds of step 1
+    assert.deepStrictEqual(texts(t.telegram).slice(-2), [OWNER_REPLY, 'Plan stopped at step 1 of 2.']);
+  });
+
+  it('the owner asking from a group gets one notice with figures, in their own chat only', async () => {
+    const t = capped();
+    await t.say('/ask tools:5', { chatId: 'group' });
+    assert.deepStrictEqual(t.telegram.sent.map((m) => m.chatId), ['user1', 'group']);
+    assert.match(t.telegram.sent[0].text, /Stopped — budget\.maxCostUsd/);
+    assert.strictEqual(t.telegram.sent[1].text, '(stopped early — a run limit was reached)');
+  });
+
+  it('a text answer in the round that crosses the cap is still delivered', async () => {
+    const t = capped();
+    await t.say('/ask one');
+    await t.say('/ask two');
+    await t.say('/ask three'); // takes spend from $2 to $3
+    assert.strictEqual(texts(t.telegram).at(-1), 'answered three');
   });
 
   it('a Beeper-only owner still gets the halt notice in their own chat', async () => {
