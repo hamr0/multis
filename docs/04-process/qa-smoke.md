@@ -171,7 +171,7 @@ Trigger a destructive ceremony on Beeper (C2-style). While the PIN prompt is out
 ## G. Lifecycle
 
 ### G1. Scheduler tick reaches gate with `_ctx`
-`/remind 1m --agent run "ls"`. Wait ~60s.
+`/remind 1m find the file governance.json under ~/.multis-test --agent`. Wait ~60s. (A job has no shell, only read-only tools.)
 - Tick fires, output sent back to the originating chat.
 - `gate.jsonl` for this tick has `_ctx.chatId` populated (proves the cron path threads `_ctx`).
 

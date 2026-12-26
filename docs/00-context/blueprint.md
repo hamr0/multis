@@ -468,9 +468,9 @@ As of v0.14.0, governance lives in a **bareguard Gate** wired into bareagent's `
 
 | governance.json | → Gate config |
 |---|---|
-| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup, and so is a denylist entry that is not a plain command (words of a command, one space apart, no pattern characters) |
+| `commands.allowlist` ∪ `commands.denylist` | `bash.allow` (word-boundary command prefix; always set, `[]` when absent, so an absent block denies). The denylist only drives PIN severity; its commands must pass the floor to reach the ceremony. Blank or `*` entries are rejected at startup, as is an allowlist entry holding a shell character, and so is a denylist entry that is not a plain command (words of a command, one space apart, no pattern characters) |
 | `paths.allowed` | `fs.readScope` + `fs.writeScope` (entries must be absolute or `~/x`; a regex like `.*` or a relative path makes startup fail with the entry named; `[]` = deny) |
-| `paths.denied` | `fs.deny` |
+| `paths.denied` | `fs.deny`. The Gate checks only where a search starts, so `grep_files` / `find_files` also drop denied files from their results (`deniedPathMatcher`) |
 | (derived) | `tools.allowlist`: the gate identity of every host tool in the capability registry (`bash`, `read`, `open_url`, `search_docs`, …). Not `["*"]`; an unregistered tool type is denied. bareguard 0.40+ asks on an unset allowlist, so it must be set |
 | (built-in) | `net.allowDomains: ["*"]` (only `open_url` carries a URL); `denyPrivateIps` stays at its default (on), so loopback / link-local / private hosts are denied |
 | `llm.legacy_max_tokens` | OpenAI provider `legacyMaxTokens` (default false; set true for older OpenAI-compatible servers that reject `max_completion_tokens`) |
@@ -861,13 +861,15 @@ The LLM agent has access to tools via bare-agent's `Loop`. Tools are defined in 
 
 - **`read_file`** — read file or list directory, path-validated via governance
 - **`grep_files`** — `grep -rn` wrapper, searches file contents by pattern in a directory
-- **`find_files`** — `find -name` wrapper (maxdepth 5), locates files by name/glob
+- **`find_files`** — `find -iname` wrapper (maxdepth 6), locates files by name/glob
+- Both searches leave out files under `paths.denied`, stop after 10 seconds; a search cut off with nothing to show asks for a smaller folder
+- **`screenshot`** — takes no output path; saves to a new temporary directory and returns the path
 - **`send_file`** — sends a file as attachment to the chat. Telegram uses `sendDocument()`. Beeper not yet supported (graceful fallback). Path governance applies
 
 ### Governance integration
 
-- `exec`, `grep_files`, `find_files` go through `isCommandAllowed()` allowlist
-- `read_file`, `send_file` go through `isPathAllowed()` path restrictions
+- `exec` goes through the Gate's command allowlist and the PIN tier
+- `read_file`, `send_file`, `grep_files`, `find_files` go through the Gate's path restrictions (`fs.readScope` / `fs.deny`)
 - All tool calls are audit-logged with tool name, input, user, status
 
 ---
